@@ -51,13 +51,12 @@ Built-in configs: `blosc-zstd` (the plain-compressor comparison bar),
 `ndic-bench-cli`, not read from a file.
 
 `bench/benchmarks.toml` records the intended mapping of configs and workload
-tiers (micro/meso/macro) onto CI contexts (pr-gate / nightly / on-demand), plus
+tiers (micro/meso/macro) onto contexts (pr-gate / on-demand), plus
 three `ref_lane` entries that would shell out to pinned external
 implementations (`ref-openjph`, `ref-imagecodecs`, `ref-zfp`). **Nothing parses
 this file yet**: the lanes are `enabled = false`, no `RefLane` type exists, and
-the workflows under `.github/workflows/bench-*.yml` drive `ndic-bench` directly
-rather than reading these contexts. Treat it as a design record, not
-configuration.
+`scripts/bench-ab.sh` drives `ndic-bench` directly rather than reading these
+contexts. Treat it as a design record, not configuration.
 
 ### Python-side lanes (`bench/py/`)
 
@@ -80,8 +79,19 @@ A `psnr` field for rate–distortion gating is a planned extension.
 ### Baselines
 
 `bench/baselines/<name>/` mirrors a records tree plus `manifest.json` (machine class,
-toolchain, git hash, date). Baselines change only through the reviewed
-`bench-baseline-refresh` workflow so gate drift is always an explicit decision.
+toolchain, git hash, date). It is a reference snapshot for the deterministic ratios and
+gates nothing: its timings belong to the machine that recorded them.
+
+### Same-machine comparison (`scripts/bench-ab.sh`)
+
+The gate's two sides are always measured together: the merge base with `main` in a
+worktree, then the checkout, each built into its own target dir, over five rounds with a
+fresh process per side per round and the order of the pair swapped from round to round.
+For each benchmark the script hands `compare` the records of the round in which the
+checkout did best against the base, so a row regresses only when it was slower in every
+round. One round is not enough: separate runs of one binary differ by more than the 10 %
+threshold on some rows, and the σ envelope, taken from the samples of one process, does
+not see that.
 
 ### The gate
 
@@ -96,9 +106,10 @@ ratio_regressed = (bytes_out_cur / bytes_in_cur) ≥ (bytes_out_base / bytes_in_
 
 Both time conditions — the percentage catches real slowdowns, the σ envelope suppresses
 noisy micro-benchmarks. The ratio gate is deterministic, so it holds across
-machine classes; the PR gate runs `--gate ratio` because CI runners differ from
-the baseline capture machine. `--fail-on-regression` turns any regressed pair
-into exit code 1; the PR gate posts the markdown report as a sticky comment.
+machine classes; the time gate holds only between records of one machine and one
+session, which is why the PR gate measures its own base. `--fail-on-regression` turns
+any regressed pair into exit code 1; the PR gate posts the markdown report as a sticky
+comment.
 
 ### Reports
 
@@ -110,9 +121,10 @@ comments; csv feeds ad-hoc analysis; the viewer (static site generated into
 
 | Workflow | Trigger | What it does |
 | --- | --- | --- |
-| `bench-pr-gate.yml` | PR | Curated subset vs `baselines/main`, `--fail-on-regression`, sticky comment; gates time+ratio when the baseline manifest names the runner class, ratio only otherwise |
-| `bench-nightly.yml` | cron | Full grid incl. the macro tier on the Tier 3 volumes; uploads records; opens an issue on a ratio regression |
-| `bench-baseline-refresh.yml` | manual | Re-records the baselines, rewrites the manifest with the machine class it ran on, and opens a PR |
+| `bench.yml` | PR | `scripts/bench-ab.sh` on one runner: the base branch and the pull request in alternating rounds, `--gate both --fail-on-regression`, sticky comment. Skipped when no benchmarked path changed |
+
+There is no scheduled run and no workflow that refreshes a baseline. The macro tier on
+the Tier 3 volumes runs by hand.
 
 ## Invariants
 

@@ -1,0 +1,99 @@
+name: Bench
+
+# The base branch and this pull request, benchmarked in turn on the one runner
+# this job was given (scripts/bench-ab.sh), then compared.
+#
+# A timing is only comparable with one taken on the same machine under the
+# same load. Against records committed from another machine class, or from
+# another instance of the same class on another day, nearly every row read as
+# a regression, so only the compression ratio could gate. Here both sides come
+# from this job, nothing is stored between runs, and time gates as ratio does.
+#
+# The Fabro benchmark stage runs the same script in its sandbox, so what a
+# workflow run measures before it opens a pull request is what this job
+# measures after.
+
+on:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  # The script holds the one list of paths whose change can move a benchmark.
+  # Asking it first keeps the toolchain, the cache and the comment off a pull
+  # request that touched none of them, without a `paths:` filter that would
+  # be a second copy of that list.
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.scope.outputs.changed }}
+    steps:
+      # The whole history: the script takes the merge base of the base branch
+      # and the merge commit checked out here, which is the tip of the base.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Exit 0 is a changed path and 1 none; anything else (no merge base)
+      # fails the job, so that a broken checkout cannot read as "nothing to
+      # benchmark".
+      - name: Did a benchmarked path change?
+        id: scope
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          status=0
+          scripts/bench-ab.sh "origin/$BASE_REF" --changed || status=$?
+          case "$status" in
+            0) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            1) echo "No benchmarked path changed." ;;
+            *) exit "$status" ;;
+          esac
+
+  bench:
+    needs: scope
+    if: needs.scope.outputs.changed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # The sticky-comment step needs to write PR comments; everything else is
+    # read-only. (Fork PRs still get a read-only token: the comment step is
+    # best-effort there.)
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      # The base side builds into target/bench-ab-base, so this one cache
+      # holds the dependencies of both.
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # What the Python lanes import beside the package itself. The script
+      # builds each side's own wheel and installs it out of the way.
+      - name: Install Python bench dependencies
+        run: pip install "zarr>=3.1" numpy numcodecs
+
+      # Exit 1 is a regression and exit 2 a run that broke. Both fail the
+      # job, after the report is on disk for the comment below (`shell: bash`
+      # runs with pipefail, so the script's status survives the tee).
+      - name: Benchmark the base, then this pull request
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: scripts/bench-ab.sh "origin/$BASE_REF" --format markdown | tee bench-report.md
+
+      - name: Sticky PR comment with the report
+        if: always()
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          header: bench-report
+          path: bench-report.md

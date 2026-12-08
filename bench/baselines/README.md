@@ -13,13 +13,16 @@ and carries a `manifest.json`:
 }
 ```
 
-Rules:
+These records gate nothing. A change is compared with `main` on one machine, by
+`scripts/bench-ab.sh` (CI's `Bench` job, the Fabro benchmark stage), because a timing from
+another machine or another day is not comparable: against this very directory, records from
+a GitHub runner read as 15 to 47 % slower on nearly every row with every ratio unchanged.
 
-- Baselines change **only** via the `bench-baseline-refresh` workflow or an equivalent
-  reviewed PR — never as a side effect of a feature PR.
-- Records must come from the pinned runner class named in the manifest; mixing machines
-  invalidates the σ noise envelope the gate depends on.
-- The refresh workflow records on a GitHub runner, so adopting its output *moves* the
-  baseline's machine class off the dev box named in the current manifest. Ratios carry
-  over (they are deterministic); timings do not compare to the old numbers at all. The
-  workflow makes you name the machine for exactly that reason.
+What is here is a reference snapshot:
+
+- The **ratios** are deterministic and are what the documentation quotes;
+  `ndic-bench compare bench/baselines/main --gate ratio` diffs a run against them.
+- The **timings** describe the machine in the manifest and nothing else.
+- Refresh it by hand, in a pull request of its own, when the quoted ratios should move:
+  run the suite, copy `target/benchmarks/<hash>/` over the directory, and update
+  `manifest.json`.
