@@ -1,0 +1,36 @@
+// Component: benchmark (nd-image-codecs' own; fidfab has none)
+// The merge base with the base branch and this branch, benchmarked in alternating rounds in
+// this sandbox, so the two timings share one machine and one load (scripts/bench-ab.sh).
+// When the branch regresses, Claude (opus) measures the row again and fixes it or records
+// why it stands, and the benchmarks run once more for the numbers the pull request carries.
+//
+// bench routes, it does not fail: a regression is an outcome this graph expects, and the
+// workflow graphs set on_failure="exit". scripts/bench-ab.sh --fabro always exits 0 and
+// prints the label; "regressed" also when the benchmarks could not run, which the report says.
+//
+// scripts/fabro/sync.sh copies this file and its prompt beside each workflow graph, as
+// fidfab's review-loop.fabro lies: a sync replaces components/. Edit it in scripts/fabro/ only.
+digraph Benchmark {
+  start [shape=Mdiamond, label="Start"]
+  exit  [shape=Msquare,  label="Exit"]
+
+  // A script node ends after 10 minutes unless it says otherwise; both sides are built and
+  // run the whole suite five times here. The script prints a line per round, which keeps
+  // the stall watchdog quiet.
+  bench   [label="Benchmark main and the branch in turn",
+           script="scripts/bench-ab.sh --fabro", timeout="90m",
+           output_schema="routing", retry_policy="none"]
+  address [label="Verify & address regressions (Claude opus)", class="claude opus verify",
+           backend="acp", acp.command="fidfab-claude-acp --model opus --effort medium",
+           prompt="@benchmark-address.md"]
+  rebench [label="Benchmark again",
+           script="scripts/bench-ab.sh --fabro", timeout="90m", retry_policy="none"]
+  done    [shape=diamond, label="Benchmarked"]
+
+  start -> bench
+  bench -> address [label="regressed"]
+  // weight: where no label matches, Fabro takes the heaviest edge without a condition, then
+  // the first target by name, which is address. Going on must win.
+  bench -> done    [label="ok", weight=1]
+  address -> rebench -> done -> exit
+}

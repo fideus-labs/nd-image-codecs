@@ -1,0 +1,257 @@
+--- a/.fabro/workflows/small/workflow.toml
++++ b/.fabro/workflows/small/workflow.toml
+@@ -4,7 +4,7 @@
+ # Run from a checkout of the target repository (the workflow is discovered
+ # from .fabro/workflows when fidfab is vendored or subtree'd there), or
+ # reference it remotely:
+-#   fabro run small --environment fidfab --goal "…" -I plan_slug=2026-10-24-my-task
++#   fabro run small --environment nd-image-codecs --goal "…" -I plan_slug=2026-10-24-my-task
+ #   fabro run fideus-labs/fidfab:small --environment fidfab --goal-file task.md --target OWNER/REPO@branch
+ _version = 1
+ 
+@@ -45,24 +45,25 @@
+ steward_gate = "true"
+ 
+ # ---------------------------------------------------------------------------
+-# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
+-# The [environments.fidfab] table below only serves `fabro validate` on this
+-# machine: Fabro never sends [environments.*] to the server, and `fabro run`
+-# ignores the id below unless it is also passed as `--environment fidfab`
++# Sandbox: fidfab:nd-image-codecs, this repository's image on top of the fidfab
++# image (docker/build.sh; docs/development/fidfab.md).
++# The [environments.nd-image-codecs] table below only serves `fabro validate` on
++# this machine: Fabro never sends [environments.*] to the server, and `fabro run`
++# ignores the id below unless it is also passed as `--environment nd-image-codecs`
+ # (Fabro 0.396). The server needs the same environment in its catalog
+-# (`scripts/setup.sh environment`). Otherwise Fabro silently uses its default
++# (`docker/build.sh` registers it). Otherwise Fabro silently uses its default
+ # image, where the first stage fails with "fidfab-bootstrap: command not found".
+ # ---------------------------------------------------------------------------
+ [run.environment]
+-id = "fidfab"
++id = "nd-image-codecs"
+ 
+-[environments.fidfab]
++[environments.nd-image-codecs]
+ provider = "docker"
+ 
+-[environments.fidfab.image]
+-docker = "fidfab:latest"
++[environments.nd-image-codecs.image]
++docker = "fidfab:nd-image-codecs"
+ 
+-[environments.fidfab.lifecycle]
++[environments.nd-image-codecs.lifecycle]
+ preserve = false
+ stop_on_terminal = true
+ 
+--- a/.fabro/workflows/small/workflow.fabro
++++ b/.fabro/workflows/small/workflow.fabro
+@@ -23,6 +23,11 @@
+   has_changes [label="Branch has changes?", script="fidfab-diff --has-changes", output_schema="routing"]
+   coverage   [import="components/coverage.fabro"]
+   simplify   [import="components/simplify.fabro"]
++  // nd-image-codecs' own stage (scripts/fabro/benchmark.fabro): main, then the branch,
++  // benchmarked one after the other in this sandbox. After the stage most likely to reshape
++  // hot code and before the reviews, so that the fix for a regression is reviewed. The graph
++  // lies beside this one: a sync replaces components/.
++  benchmark  [import="benchmark.fabro"]
+   // The Codex, Claude and CodeRabbit reviews, in that order, again while the findings of a
+   // pass changed the code (five passes at most). The graph lies beside this one: it imports
+   // components.
+@@ -37,7 +42,7 @@
+   start -> bootstrap -> preflight -> implement -> has_changes
+   has_changes -> coverage [label="has-changes"]
+   has_changes -> done     [label="no-changes"]
+-  coverage -> simplify -> review_loop -> security -> personal -> ship -> steward
++  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> steward
+   steward -> history -> done
+   done -> exit
+ }
+--- a/.fabro/workflows/medium/workflow.toml
++++ b/.fabro/workflows/medium/workflow.toml
+@@ -4,7 +4,7 @@
+ # Run from a checkout of the target repository (the workflow is discovered
+ # from .fabro/workflows when fidfab is vendored or subtree'd there), or
+ # reference it remotely:
+-#   fabro run medium --environment fidfab --goal "…" -I plan_slug=2026-10-24-my-task
++#   fabro run medium --environment nd-image-codecs --goal "…" -I plan_slug=2026-10-24-my-task
+ #   fabro run fideus-labs/fidfab:medium --environment fidfab --goal-file task.md --target OWNER/REPO@branch
+ _version = 1
+ 
+@@ -45,24 +45,25 @@
+ steward_gate = "true"
+ 
+ # ---------------------------------------------------------------------------
+-# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
+-# The [environments.fidfab] table below only serves `fabro validate` on this
+-# machine: Fabro never sends [environments.*] to the server, and `fabro run`
+-# ignores the id below unless it is also passed as `--environment fidfab`
++# Sandbox: fidfab:nd-image-codecs, this repository's image on top of the fidfab
++# image (docker/build.sh; docs/development/fidfab.md).
++# The [environments.nd-image-codecs] table below only serves `fabro validate` on
++# this machine: Fabro never sends [environments.*] to the server, and `fabro run`
++# ignores the id below unless it is also passed as `--environment nd-image-codecs`
+ # (Fabro 0.396). The server needs the same environment in its catalog
+-# (`scripts/setup.sh environment`). Otherwise Fabro silently uses its default
++# (`docker/build.sh` registers it). Otherwise Fabro silently uses its default
+ # image, where the first stage fails with "fidfab-bootstrap: command not found".
+ # ---------------------------------------------------------------------------
+ [run.environment]
+-id = "fidfab"
++id = "nd-image-codecs"
+ 
+-[environments.fidfab]
++[environments.nd-image-codecs]
+ provider = "docker"
+ 
+-[environments.fidfab.image]
+-docker = "fidfab:latest"
++[environments.nd-image-codecs.image]
++docker = "fidfab:nd-image-codecs"
+ 
+-[environments.fidfab.lifecycle]
++[environments.nd-image-codecs.lifecycle]
+ preserve = false
+ stop_on_terminal = true
+ 
+--- a/.fabro/workflows/medium/workflow.fabro
++++ b/.fabro/workflows/medium/workflow.fabro
+@@ -21,6 +21,11 @@
+   has_changes [label="Branch has changes?", script="fidfab-diff --has-changes", output_schema="routing"]
+   coverage   [import="components/coverage.fabro"]
+   simplify   [import="components/simplify.fabro"]
++  // nd-image-codecs' own stage (scripts/fabro/benchmark.fabro): main, then the branch,
++  // benchmarked one after the other in this sandbox. After the stage most likely to reshape
++  // hot code and before the reviews, so that the fix for a regression is reviewed. The graph
++  // lies beside this one: a sync replaces components/.
++  benchmark  [import="benchmark.fabro"]
+   // The Codex, Claude and CodeRabbit reviews, in that order, again while the findings of a
+   // pass changed the code (five passes at most). The graph lies beside this one: it imports
+   // components.
+@@ -35,7 +40,7 @@
+   start -> bootstrap -> preflight -> plan -> implement -> has_changes
+   has_changes -> coverage [label="has-changes"]
+   has_changes -> done     [label="no-changes"]
+-  coverage -> simplify -> review_loop -> security -> personal -> ship -> steward
++  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> steward
+   steward -> history -> done
+   done -> exit
+ }
+--- a/.fabro/workflows/large/workflow.toml
++++ b/.fabro/workflows/large/workflow.toml
+@@ -4,7 +4,7 @@
+ # Run from a checkout of the target repository (the workflow is discovered
+ # from .fabro/workflows when fidfab is vendored or subtree'd there), or
+ # reference it remotely:
+-#   fabro run large --environment fidfab --goal "…" -I plan_slug=2026-10-24-my-task
++#   fabro run large --environment nd-image-codecs --goal "…" -I plan_slug=2026-10-24-my-task
+ #   fabro run fideus-labs/fidfab:large --environment fidfab --goal-file task.md --target OWNER/REPO@branch
+ _version = 1
+ 
+@@ -45,24 +45,25 @@
+ steward_gate = "true"
+ 
+ # ---------------------------------------------------------------------------
+-# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
+-# The [environments.fidfab] table below only serves `fabro validate` on this
+-# machine: Fabro never sends [environments.*] to the server, and `fabro run`
+-# ignores the id below unless it is also passed as `--environment fidfab`
++# Sandbox: fidfab:nd-image-codecs, this repository's image on top of the fidfab
++# image (docker/build.sh; docs/development/fidfab.md).
++# The [environments.nd-image-codecs] table below only serves `fabro validate` on
++# this machine: Fabro never sends [environments.*] to the server, and `fabro run`
++# ignores the id below unless it is also passed as `--environment nd-image-codecs`
+ # (Fabro 0.396). The server needs the same environment in its catalog
+-# (`scripts/setup.sh environment`). Otherwise Fabro silently uses its default
++# (`docker/build.sh` registers it). Otherwise Fabro silently uses its default
+ # image, where the first stage fails with "fidfab-bootstrap: command not found".
+ # ---------------------------------------------------------------------------
+ [run.environment]
+-id = "fidfab"
++id = "nd-image-codecs"
+ 
+-[environments.fidfab]
++[environments.nd-image-codecs]
+ provider = "docker"
+ 
+-[environments.fidfab.image]
+-docker = "fidfab:latest"
++[environments.nd-image-codecs.image]
++docker = "fidfab:nd-image-codecs"
+ 
+-[environments.fidfab.lifecycle]
++[environments.nd-image-codecs.lifecycle]
+ preserve = false
+ stop_on_terminal = true
+ 
+--- a/.fabro/workflows/verify/workflow.toml
++++ b/.fabro/workflows/verify/workflow.toml
+@@ -4,7 +4,7 @@
+ # Run from a checkout of the target repository (the workflow is discovered
+ # from .fabro/workflows when fidfab is vendored or subtree'd there), or
+ # reference it remotely:
+-#   fabro run verify --environment fidfab --goal "…" -I plan_slug=2026-10-24-my-task
++#   fabro run verify --environment nd-image-codecs --goal "…" -I plan_slug=2026-10-24-my-task
+ #   fabro run fideus-labs/fidfab:verify --environment fidfab --goal-file task.md --target OWNER/REPO@branch
+ _version = 1
+ 
+@@ -45,24 +45,25 @@
+ steward_gate = "true"
+ 
+ # ---------------------------------------------------------------------------
+-# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
+-# The [environments.fidfab] table below only serves `fabro validate` on this
+-# machine: Fabro never sends [environments.*] to the server, and `fabro run`
+-# ignores the id below unless it is also passed as `--environment fidfab`
++# Sandbox: fidfab:nd-image-codecs, this repository's image on top of the fidfab
++# image (docker/build.sh; docs/development/fidfab.md).
++# The [environments.nd-image-codecs] table below only serves `fabro validate` on
++# this machine: Fabro never sends [environments.*] to the server, and `fabro run`
++# ignores the id below unless it is also passed as `--environment nd-image-codecs`
+ # (Fabro 0.396). The server needs the same environment in its catalog
+-# (`scripts/setup.sh environment`). Otherwise Fabro silently uses its default
++# (`docker/build.sh` registers it). Otherwise Fabro silently uses its default
+ # image, where the first stage fails with "fidfab-bootstrap: command not found".
+ # ---------------------------------------------------------------------------
+ [run.environment]
+-id = "fidfab"
++id = "nd-image-codecs"
+ 
+-[environments.fidfab]
++[environments.nd-image-codecs]
+ provider = "docker"
+ 
+-[environments.fidfab.image]
+-docker = "fidfab:latest"
++[environments.nd-image-codecs.image]
++docker = "fidfab:nd-image-codecs"
+ 
+-[environments.fidfab.lifecycle]
++[environments.nd-image-codecs.lifecycle]
+ preserve = false
+ stop_on_terminal = true
+ 
+--- a/.fabro/workflows/verify/workflow.fabro
++++ b/.fabro/workflows/verify/workflow.fabro
+@@ -17,6 +17,11 @@
+   has_changes [label="Branch has changes?", script="fidfab-diff --has-changes", output_schema="routing"]
+   coverage   [import="components/coverage.fabro"]
+   simplify   [import="components/simplify.fabro"]
++  // nd-image-codecs' own stage (scripts/fabro/benchmark.fabro): main, then the branch,
++  // benchmarked one after the other in this sandbox. After the stage most likely to reshape
++  // hot code and before the reviews, so that the fix for a regression is reviewed. The graph
++  // lies beside this one: a sync replaces components/.
++  benchmark  [import="benchmark.fabro"]
+   // The Codex, Claude and CodeRabbit reviews, in that order, again while the findings of a
+   // pass changed the code (five passes at most). The graph lies beside this one: it imports
+   // components.
+@@ -31,7 +36,7 @@
+   start -> bootstrap -> preflight -> has_changes
+   has_changes -> coverage [label="has-changes"]
+   has_changes -> done     [label="no-changes"]
+-  coverage -> simplify -> review_loop -> security -> personal -> ship -> steward
++  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> steward
+   steward -> history -> done
+   done -> exit
+ }
