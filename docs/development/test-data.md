@@ -66,8 +66,7 @@ from the deterministic generator described below. Finding one with a stable
 URL and a clear license is a data-sourcing task rather than a code change.
 
 Volumes cache under `~/.cache/nd-image-codecs/bench-data/` (override with
-`NDIC_BENCH_DATA_DIR`); the nightly workflow restores that cache rather than
-re-downloading. Nothing *requires* them: the macro lanes
+`NDIC_BENCH_DATA_DIR`). Nothing *requires* them: the macro lanes
 ([`bench/py/run_macro.py`](https://github.com/fideus-labs/nd-image-codecs/blob/main/bench/py/run_macro.py))
 skip cleanly when the cache is empty, and the micro/meso lanes run on the
 deterministic synthetic microscopy generator at

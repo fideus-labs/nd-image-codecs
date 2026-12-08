@@ -40,9 +40,9 @@ fn fmt_change(pct: Option<f64>) -> String {
 
 /// The status column honors the **active gate**: only regressions of a gated
 /// kind shout. A threshold exceeded on an ungated kind renders as an `ok`
-/// annotation instead — the PR gate compares CI-runner timings against
-/// baselines from a different machine class, where the time thresholds are
-/// not meaningful (`--gate ratio`; see `docs/development/benchmarking.md`).
+/// annotation instead — against records from another machine, such as the
+/// committed snapshot under `bench/baselines/`, the time thresholds are not
+/// meaningful (`--gate ratio`; see `docs/development/benchmarking.md`).
 fn row_status(row: &DiffRow, gate: crate::Gate) -> String {
     match (
         row.time_regressed && gate.gates_time(),
@@ -255,7 +255,7 @@ mod tests {
             row_status(&row(true, true), Gate::Both),
             "TIME+RATIO-REGRESSED"
         );
-        // The ratio-only PR gate renders time thresholds as informational.
+        // A ratio-only gate renders time thresholds as informational.
         assert_eq!(
             row_status(&row(true, false), Gate::Ratio),
             "ok (time n/a: ungated)"

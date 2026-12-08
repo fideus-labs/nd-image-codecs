@@ -244,6 +244,14 @@ when that field is its own runner class, ratio only otherwise. The manifest says
 `wsl2-aarch64-12core-dev`, so every PR runs `--gate ratio` and the time column is
 informational. Ratio is deterministic, and ratio did not move.
 
+:::{note} Superseded in December 2026
+This section describes the gate as it was. A pull request is now compared with `main` by
+measuring both on one runner ([Benchmarking](../benchmarking.md)), which gates time as
+well as ratio and reads nothing from `bench/baselines/main/`. The pull request gate and
+the baseline-refresh workflow named below were removed, so the refresh proposed here is
+moot; the links to the workflow point at the last commit that had it.
+:::
+
 That was verified by executing the gate rather than reasoning about it: all three Python
 lanes plus the full Rust suite into one `target/benchmarks/<hash>/` tree, then the
 workflow's compare step line for line.
@@ -274,7 +282,7 @@ effect of a migration whose headline invariant is that no encoded byte moved.
 
 So: **no refresh on this branch, and none needed for correctness.** The refresh is a
 follow-up with a trigger, not an open question — dispatch
-[`bench-baseline-refresh.yml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/.github/workflows/bench-baseline-refresh.yml)
+[`bench-baseline-refresh.yml`](https://github.com/fideus-labs/nd-image-codecs/blob/86ed7785877f6dfeef0c28e9ab5b75519b7dae3a/.github/workflows/bench-baseline-refresh.yml)
 from `main` *after* this branch merges, with `machine: gha-ubuntu-24.04`, `baseline: main`,
 `samples: 30`, `include_macro: false`. Three preconditions were checked so that dispatch is
 a decision and not an experiment:
@@ -597,7 +605,7 @@ Open at the close of the migration, with what each one needs:
 6. **`bench/baselines/main/` is aarch64 under 1.91.** Since no ratio moved, the ratio gate
    is still valid against it; its timings never were comparable to an x86-64 box. Whether
    to refresh it is a separate decision with its own reviewed workflow —
-   [`bench-baseline-refresh.yml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/.github/workflows/bench-baseline-refresh.yml).
+   [`bench-baseline-refresh.yml`](https://github.com/fideus-labs/nd-image-codecs/blob/86ed7785877f6dfeef0c28e9ab5b75519b7dae3a/.github/workflows/bench-baseline-refresh.yml).
 
 ## The five lessons worth keeping
 

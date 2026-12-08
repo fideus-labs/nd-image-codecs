@@ -6,7 +6,7 @@ SHA-256 of its decoded bytes in ``scripts/bench-data.lock.toml``. Run as a
 script (via ``scripts/fetch-bench-data.sh``) it fetches and verifies; imported
 by a lane runner, :func:`load` returns whatever is cached and :func:`available`
 says whether a lane can run at all — the macro lanes skip cleanly on a machine
-that has never fetched, which is every CI runner except the nightly one.
+that has never fetched, which includes every CI runner.
 
 The digest covers the *decoded* C-order little-endian bytes rather than any
 stored representation, so an upstream re-chunk or recompression shows up as
