@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/assets/nd-image-codecs-logo.svg" alt="nd-image-codecs" width="160" />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/nd-image-codecs-logo-dark.svg" />
+    <img src="docs/assets/nd-image-codecs-logo.svg" alt="nd-image-codecs" width="160" />
+  </picture>
 </p>
 
 <h1 align="center">nd-image-codecs</h1>
