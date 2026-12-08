@@ -48,6 +48,7 @@ implementing anything.
 | Thumbnails / HTTP Range access | [./docs/architecture/range-access.md](./docs/architecture/range-access.md) |
 | Zarr codecs (Rust/Python/TS) | [./docs/architecture/zarr-codec.md](./docs/architecture/zarr-codec.md) |
 | Run or add benchmarks | [./docs/development/benchmarking.md](./docs/development/benchmarking.md), [./bench/README.md](./bench/README.md) |
+| Run a fidfab workflow, build its sandbox image, update fidfab | [./docs/development/fidfab.md](./docs/development/fidfab.md), [./fidfab/AGENTS.md](./fidfab/AGENTS.md) |
 | Everyday commands | [./docs/development/commands.md](./docs/development/commands.md) |
 | Publish a release (crates.io, PyPI, npm) | [./docs/development/publishing.md](./docs/development/publishing.md), [./.github/workflows/release.yml](./.github/workflows/release.yml) |
 | Set up or debug registry authentication | [./docs/development/trusted-publishing.md](./docs/development/trusted-publishing.md) |
@@ -85,11 +86,33 @@ implementing anything.
   decorrelation is exclusively the `nd_lift` codec.
 - New performance-sensitive code must register a benchmark
   (`inventory::submit! { BenchEntry::new(...) }`) in the same PR.
+- A timing is compared only with one taken on the same machine in the same
+  session: `scripts/bench-ab.sh` benchmarks the merge base with `main` and the
+  checkout in turn and compares them. CI's `Bench` job and the benchmark stage
+  of the Fabro workflows both run it. Never quote a speed-up or a regression
+  against `bench/baselines/` or against numbers from another run or machine.
+- `fidfab/` is a git subtree of
+  [fidfab](https://github.com/fideus-labs/fidfab) and `.fabro/workflows/` is
+  generated from it by `scripts/fabro/sync.sh`. Edit neither by hand: a change
+  to fidfab goes upstream and comes back with `git subtree pull`; this
+  repository's own additions live in `scripts/fabro/` (the benchmark stage, its
+  prompt, and `workflows.patch`). CI's `fabro-workflows` job fails when
+  `.fabro/` is not what the sync generates.
+- A Fabro run cannot push a commit that changes a file under
+  `.github/workflows/`: its token lacks the permission, and Fabro pushes after
+  every stage. Inside a run, leave those files alone and hand the change over
+  as a patch in the plan directory for a person to apply.
 - Any new page added under `docs/` must also be added to the `toc` in
   `docs/myst.yml`, or it will not appear on the documentation site — the toc is
   explicit, not filesystem-discovered. `scripts/ci/check-docs-toc.py` enforces
   this in both directions (it runs first in the `docs` CI job); the strict MyST
   build does not, so without it a forgotten toc entry ships silently.
+- `docs/plans/` and `docs/roadmap/` are the exception to every rule here about
+  pages under `docs/`: they hold the planning records of fidfab workflow runs
+  (`task_plan.md`, `findings.md`, `progress.md`; a roadmap's work items), which
+  are committed with the work but are not pages of the site. No toc entry, no
+  frontmatter, no page conventions; `check-docs-toc.py` and
+  `check-docs-links.py` skip both directories.
 - Links from `docs/` into source code, benchmarks, or scripts must be absolute
   `https://github.com/fideus-labs/nd-image-codecs/blob/main/…` (or
   `/tree/main/…` for a directory) URLs. The MyST project root is `docs/`, so a

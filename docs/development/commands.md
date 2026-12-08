@@ -43,11 +43,23 @@ All commands run from the repository root.
 | `cargo run -p ndic-bench-cli --release -- list` | List registered Rust benchmarks |
 | `cargo run -p ndic-bench-cli --release -- run` | Full matrix run, JSON records under `target/benchmarks/` |
 | `cargo run -p ndic-bench-cli --release -- run --filter htj2k --config simd-53-ht` | Subset run |
-| `cargo run -p ndic-bench-cli --release -- run --baseline main --fail-on-regression` | Run + gate against the committed baseline |
-| `cargo run -p ndic-bench-cli --release -- compare main --gate ratio --fail-on-regression` | The PR gate, locally |
-| `cargo run -p ndic-bench-cli --release -- compare bench/baselines/main` | Diff latest run against the committed baseline |
+| `scripts/bench-ab.sh` | `main`, then this checkout, benchmarked in turn on this machine and compared: the pull request gate, locally |
+| `scripts/bench-ab.sh --filter htj2k/` | The same for the Rust workloads matching a substring, in seconds |
+| `cargo run -p ndic-bench-cli --release -- compare <base records> <candidate records>` | Diff any two record trees |
+| `cargo run -p ndic-bench-cli --release -- compare bench/baselines/main --gate ratio` | Diff the latest run against the committed reference snapshot (ratios only: its timings are another machine's) |
 
-See [benchmarking](./benchmarking.md) for record layout, baselines, and the gate.
+See [benchmarking](./benchmarking.md) for record layout, the comparison with `main`, and
+the gate.
+
+## Fabro workflows
+
+| Command | Purpose |
+| --- | --- |
+| `docker/build.sh` | Build the sandbox image `fidfab:nd-image-codecs` and register its Fabro environment |
+| `fabro run small --environment nd-image-codecs --goal "…"` | A goal to a verified, stewarded pull request (`medium`, `large` and `verify` likewise) |
+| `scripts/fabro/sync.sh` | Regenerate `.fabro/workflows/` from the fidfab subtree, after a `git subtree pull` |
+
+See [fidfab](./fidfab.md) for the setup, the image, and the benchmark stage.
 
 ## Bindings
 

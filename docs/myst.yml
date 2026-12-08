@@ -85,6 +85,7 @@ project:
         - file: development/index.md
         - file: development/commands.md
         - file: development/benchmarking.md
+        - file: development/fidfab.md
         - file: development/test-data.md
         - file: development/publishing.md
         - file: development/trusted-publishing.md

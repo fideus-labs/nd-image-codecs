@@ -1,11 +1,13 @@
 ---
 title: Benchmarking
-description: 'nd-image-codecs uses a driver-plus-registry benchmarking model: a driver CLI wraps a registry of workloads, writes per-benchmark JSON records, and diffs runs against committed baselines with a statistical regression gate.'
+description: 'nd-image-codecs uses a driver-plus-registry benchmarking model: a driver CLI wraps a registry of workloads, writes per-benchmark JSON records, and gates a change by measuring it and main in turn on one machine.'
 ---
 
+# Benchmarking
+
 nd-image-codecs uses a driver-plus-registry benchmarking model: a driver CLI wraps a registry
-of benchmark workloads, writes per-benchmark JSON records, and diffs runs against
-committed baselines with a statistical regression gate. Full design:
+of benchmark workloads, writes per-benchmark JSON records, and gates a change by measuring
+it and `main` in turn on one machine. Full design:
 [`bench/docs/architecture.md`](https://github.com/fideus-labs/nd-image-codecs/blob/main/bench/docs/architecture.md); day-to-day usage:
 [`bench/README.md`](https://github.com/fideus-labs/nd-image-codecs/blob/main/bench/README.md).
 
@@ -28,8 +30,11 @@ committed baselines with a statistical regression gate. Full design:
   records tree, so `ndic-bench compare` gates them like any Rust workload.
 - **`bench/benchmarks.toml`** — the declarative suite manifest: which benchmarks run in
   which CI contexts, per-config sample counts, fixture sizes.
-- **`bench/baselines/<name>/`** — committed baseline records (e.g. `main/`) with a
-  `manifest.json` recording machine, toolchain, and git hash.
+- **`scripts/bench-ab.sh`** — the comparison with `main`: both sides built and
+  measured in alternating rounds on this machine, then handed to `ndic-bench compare`
+  (see [Comparing a change with `main`](#comparing-a-change-with-main)).
+- **`bench/baselines/<name>/`** — a committed reference snapshot (e.g. `main/`) with a
+  `manifest.json` recording machine, toolchain, and git hash. It gates nothing.
 - **`bench/viewer/`** — a static-site viewer for record JSON (compare runs, plot
   history), served from `target/benchmarks/site/`.
 
@@ -96,38 +101,107 @@ against a stock `bytes → blosc(zstd)` float baseline on the same fixture.
 Each `(benchmark, config)` run writes one JSON `BenchRecord` to
 `target/benchmarks/<git-hash>/<config>/<module>__<name>.json` (gitignored):
 median/min/max plus raw per-sample nanoseconds, and — for codec workloads —
-`bytes_in`/`bytes_out` so ratio is tracked alongside throughput. Refreshing a
-committed baseline is an explicit, reviewed act:
+`bytes_in`/`bytes_out` so ratio is tracked alongside throughput.
+
+`bench/baselines/main/` is a committed copy of one such tree. It is a reference
+snapshot: its ratios are deterministic and are the ones this page quotes, and its
+timings describe the machine named in its manifest and no other. No gate reads it.
+Refreshing it is a reviewed pull request of its own:
 
 ```bash
 python3 bench/py/run_nd_delta.py
 python3 bench/py/run_nd_lift.py
+python3 bench/py/run_nd_zfp.py
 cargo run -p ndic-bench-cli --release -- run
 cp -r target/benchmarks/<hash>/* bench/baselines/main/   # + update manifest.json
 ```
 
-(CI's `bench-baseline-refresh` workflow automates this on demand. It records
-on a GitHub runner, so adopting its output moves the baseline's machine class
-off the dev box the current manifest names — which is why it makes you spell
-the machine out. Ratios carry over; timings do not.)
+(comparing-a-change-with-main)=
+## Comparing a change with `main`
 
-## Tiers and the nightly grid
+A timing can only be compared with one taken on the same machine under the same load.
+Records from a GitHub runner, diffed against the snapshot above, read 15 to 47 % slower
+on nearly every row with every ratio unchanged: the difference was the machine. So the
+gate measures its own base, every time:
 
-Micro and meso lanes run on the committed synthetic fixtures and gate every
-pull request. The **macro** tier runs on the fetched Tier 3 domain volumes —
-real OME-Zarr data where the decorrelation gain a generator can only
-approximate is the actual measurement:
+```bash
+scripts/bench-ab.sh                    # the merge base with origin/main, against this checkout
+scripts/bench-ab.sh --filter htj2k/    # only the Rust workloads matching a substring
+scripts/bench-ab.sh --force            # also when no benchmarked path changed
+```
+
+It needs `zarr>=3.1`, `numpy` and `numcodecs` importable by `python3` for the Python
+lanes (skipped with `--filter`), and installs nothing into that environment.
+
+What it does:
+
+1. Takes the **merge base** of the base branch and `HEAD`. For a pull request's merge
+   commit that is the tip of `main`; for a topic branch it is the commit of `main` the
+   branch forked from, so what landed on `main` since is not counted as the branch's
+   doing.
+2. Stops when no benchmarked path differs from it (the crates, `bench/rs`, `bench/py`,
+   the Python binding, the cargo configuration and manifests, the toolchain pin, and the
+   script itself). The list is in the script and nowhere else.
+3. Checks the base out into a worktree outside the checkout and builds both sides, each
+   into its own target dir, each side's Python package into a directory of its own.
+4. Measures the two sides in **five rounds**: a fresh process per side per round, and the
+   order of the pair swapped from round to round.
+5. For each benchmark, hands `ndic-bench compare --gate both --fail-on-regression` the
+   pair of records from the round in which the checkout did best against the base.
+
+So **a row regresses only when it was slower in every round**, and the times a row shows
+are those of its best round: its change is the least the checkout lost, or the most it
+gained. Exit codes are `ndic-bench`'s: `0` clean or nothing to compare, `1` a regression,
+anything else a run that broke.
+
+(why-rounds)=
+### Why rounds
+
+The same machine is necessary and not sufficient. Two runs of one binary, minutes apart
+on an idle workstation, differ by more than the gate's 10 % on some rows: where the
+process's memory and threads land is drawn again at every start. The σ envelope cannot
+see this, since it is taken from the samples of a single process. Measured on identical
+code, 20 runs of the suite:
+
+- the medians of a row's 20 runs spread by 3.9 % for the median row, by 22 % or more for
+  one row in ten, and by 60 % for the worst (`nd_lift/decode_tczyx_corr_16mib`, which
+  runs at one of two speeds);
+- compared one run against one, **four comparisons in five flag some row**;
+- pooling several runs per side, or taking each side's best, still flags some row in one
+  comparison in six at five runs a side;
+- pairing the runs into rounds and flagging a row only when every round has it slower
+  flags some row in **1 comparison in 30 at three rounds, 1 in 200 at five**, 1 in 2000 at
+  seven (2000 random pairings each).
+
+The price is at the threshold. Of rows made 15 % slower, five rounds flag four in five;
+of rows made 20 % slower, 86 %; a slowdown of just 10 % passes almost always. The gate
+catches consistent slowdowns of about 15 % and up, and says nothing false about noise.
+
+### Where it runs
+
+- **On every pull request**: the `Bench` workflow
+  ([`bench.yml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/.github/workflows/bench.yml))
+  runs the script in one job on one runner and posts the report as a sticky comment. A
+  first job asks the script whether a benchmarked path changed (`--changed`) and skips the
+  rest when none did.
+- **In a Fabro workflow run**: the benchmark stage runs it in the sandbox before the
+  reviews, and hands a regression to an agent ([fidfab](./fidfab.md)).
+- **By hand**, before quoting any speed-up or slowdown.
+
+## Tiers
+
+Micro and meso lanes run on the committed synthetic fixtures and are what the comparison
+above measures. The **macro** tier runs on the fetched Tier 3 domain volumes — real
+OME-Zarr data where the decorrelation gain a generator can only approximate is the
+actual measurement — and runs by hand:
 
 ```bash
 scripts/fetch-bench-data.sh          # once; verifies the pinned SHA-256s
 python3 bench/py/run_macro.py
 ```
 
-The macro lanes skip cleanly when nothing is cached, so they never block a
-run. `bench-nightly.yml` fetches first and runs the full grid, uploading the
-records and opening an issue on a ratio regression (deterministic, so worth
-waking someone for) while merely reporting timings (runner-dependent). See
-[Test data](./test-data.md) for what is pinned and why.
+The macro lanes skip cleanly when nothing is cached, so they never block a run. No
+scheduled workflow runs them. See [Test data](./test-data.md) for what is pinned and why.
 
 ## Profiling
 
@@ -145,39 +219,26 @@ under `valgrind --tool=dhat` or `heaptrack`; no special build is needed.
 
 Two regression kinds, selected with `--gate time|ratio|both` (default `both`):
 
-**Time** — a benchmark regresses when, versus the baseline record:
+**Time** — a benchmark regresses when, versus the base record:
 
 1. its median is ≥ **10 %** slower (`REGRESSION_PCT_THRESHOLD = 0.10`), **and**
-2. the increase exceeds the baseline's noise envelope (σ of the baseline samples).
+2. the increase exceeds the base's noise envelope (σ of the base samples).
 
 Both conditions must hold — this suppresses false alarms from noisy micro-benchmarks
-while still catching real slowdowns. The σ envelope is only meaningful against a
-baseline captured on the same machine class.
+while still catching real slowdowns. The σ envelope is that of one process, so the rule
+means something only between records taken on the same machine in the same session, and
+`scripts/bench-ab.sh` applies it to every round ([Why rounds](#why-rounds)).
 
 **Ratio** — the compression ratio (`bytes_out / bytes_in`) worsened ≥ **2 %**
-over the baseline (`RATIO_REGRESSION_PCT_THRESHOLD = 0.02`). Normalizing by
+over the base (`RATIO_REGRESSION_PCT_THRESHOLD = 0.02`). Normalizing by
 `bytes_in` keeps the gate meaningful when a fixture changes size, and
-compressed sizes are deterministic, so this gate holds across machine classes.
-
-Which kinds gate a pull request is derived from the baseline itself: the PR
-workflow reads `bench/baselines/main/manifest.json` and gates **both** kinds
-when the manifest's machine is the workflow's own runner class
-(`gha-ubuntu-24.04`), ratio only otherwise. Adopting a CI-runner baseline via
-`bench-baseline-refresh` therefore switches the throughput gate on without a
-workflow edit.
+compressed sizes are deterministic, so this gate holds across machines and rounds.
 
 The report's status column honors the selected gate: a threshold exceeded on
 an **ungated** kind renders as `ok (time n/a: ungated)` plus a trailing note,
-rather than `TIME-REGRESSED`, so a ratio-only comparison against baselines
-from a different machine class cannot be misread as a real slowdown. The JSON
-encoding keeps the raw per-kind booleans.
-
-`bench-pr-gate.yml` runs the nd-delta and nd-lift lanes and any registered
-Rust workloads on every PR and compares against `bench/baselines/main/` with
-`--gate ratio --fail-on-regression` (CI runners differ from the baseline
-machine, so only the deterministic gate fails the build), posting a sticky PR
-comment with the markdown report. Exit codes: `0` clean, `1` regression (with
-the flag), `2` benchmark failure.
+rather than `TIME-REGRESSED`, so a ratio-only comparison against records
+from another machine (`compare bench/baselines/main --gate ratio`) cannot be
+misread as a real slowdown. The JSON encoding keeps the raw per-kind booleans.
 
 ## Adding a benchmark
 
@@ -202,9 +263,6 @@ Guidelines:
   [test data](./test-data.md) — never generate randomness inside the timed region.
 - Any PR touching a hot path (block coder, transforms, packet assembly) must include or
   update a benchmark; reviewers hold the line.
-- **A newly registered benchmark is ungated until the next baseline refresh.** No
-  committed record matches it, so `compare` renders it `new` with status `ok` and it
-  cannot trip either kind — it is reported, not held. That is the right default (a gate
-  needs a baseline to be a gate), but it means "registered" and "protected" are not the
-  same state, and only a refresh closes the gap. `transform/dwt97_fwd_2048` has been in
-  exactly that state since it was added.
+- **A newly registered benchmark is ungated in the pull request that adds it.** The base
+  has no record of it, so `compare` renders it `new` with status `ok`. From the next pull
+  request on the base has it too, and it is compared like any other row.

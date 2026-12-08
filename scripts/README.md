@@ -13,6 +13,13 @@ Helper scripts for CI and development.
 | `ci/check-package-versions.py` | Assert the published version agrees across every manifest, lockfile, and `__version__` fallback |
 | `ci/check-docs-links.py` | Check the outbound `http(s)` links cited by `docs/` — manual/pre-release, deliberately not a CI gate (external specification hosts are too flaky) |
 
+## Benchmarks and Fabro workflows
+
+| Script | Purpose |
+| --- | --- |
+| `bench-ab.sh` | Benchmark the merge base with `main` and the checkout in alternating rounds on this machine and compare them: the `Bench` CI job and the benchmark stage of the Fabro workflows. See [docs/development/benchmarking.md](../docs/development/benchmarking.md) |
+| `fabro/sync.sh` | Regenerate `.fabro/workflows/` from the fidfab subtree plus this repository's benchmark stage (`fabro/benchmark.fabro`, `fabro/benchmark-address.md`) and `fabro/workflows.patch`; the `fabro-workflows` CI job fails on a difference. See [docs/development/fidfab.md](../docs/development/fidfab.md) |
+
 ## Release
 
 Driven by `.github/workflows/release.yml` on a `vX.Y.Z` tag push; every one of
