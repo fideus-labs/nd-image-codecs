@@ -119,6 +119,22 @@ rejects the push, and Fabro pushes after every stage. A task that needs a workfl
 changed leaves it alone and hands the change over as a patch in its plan directory, for a
 person to apply.
 
+## `fabro validate` pushes
+
+`fabro validate`, `fabro graph` and `fabro preflight` are not read-only. Run inside a
+checkout, on a branch whose head `origin` does not have yet, each of them first pushes that
+branch to `origin`, and says nothing about it (Fabro 0.423; committed work only, never the
+uncommitted). So validate a branch once it is meant to be on GitHub, or from a detached
+head, which they leave alone:
+
+```bash
+git switch --detach
+for workflow in .fabro/workflows/*/workflow.toml; do fabro validate "$workflow"; done
+git switch -
+```
+
+CI's checkout of a pull request is detached and holds no credentials.
+
 ## Updating fidfab
 
 `.fabro/workflows/` is generated, never edited by hand:
@@ -131,7 +147,7 @@ three graphs).
 ```bash
 git subtree pull --prefix fidfab https://github.com/fideus-labs/fidfab.git main --squash
 scripts/fabro/sync.sh
-for workflow in .fabro/workflows/*/workflow.toml; do fabro validate "$workflow"; done
+for workflow in .fabro/workflows/*/workflow.toml; do fabro validate "$workflow"; done   # pushes the branch: see above
 docker/build.sh
 ```
 

@@ -98,6 +98,10 @@ implementing anything.
   repository's own additions live in `scripts/fabro/` (the benchmark stage, its
   prompt, and `workflows.patch`). CI's `fabro-workflows` job fails when
   `.fabro/` is not what the sync generates.
+- `fabro validate`, `fabro graph` and `fabro preflight` are not read-only: on a
+  branch whose head `origin` does not have, each pushes that branch to `origin`
+  without saying so (Fabro 0.423). Do not run them on work that is not meant
+  to be on GitHub yet; `git switch --detach` first, which they leave alone.
 - A Fabro run cannot push a commit that changes a file under
   `.github/workflows/`: its token lacks the permission, and Fabro pushes after
   every stage. Inside a run, leave those files alone and hand the change over
