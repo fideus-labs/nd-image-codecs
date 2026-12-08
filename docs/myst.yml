@@ -135,8 +135,8 @@ site:
     # targets and meaningless in a shared link or a search result.
     folders: true
     logo: assets/nd-image-codecs-logo.svg
-    # The light-mode gradient (blue-600 → violet-600) measures ~3.4:1 against
-    # the theme's dark header, and its 0.45-opacity back slice ~1.6:1 — legible
+    # The light-mode fidfab cobalt (#0047ab) measures ~2.1:1 against the
+    # theme's dark header, and its 0.45-opacity back slice less still — legible
     # only as a smudge. The dark variant lifts both.
     logo_dark: assets/nd-image-codecs-logo-dark.svg
     logo_text: nd-image-codecs
