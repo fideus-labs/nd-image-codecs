@@ -278,7 +278,27 @@ describe.skipIf(!wasmBuilt)("NdLift WASM core", () => {
       { shape: [1], dtype: "uint16" },
     );
     const plane = new Uint8Array(Int32Array.from([70_000]).buffer);
-    await expect(codec.decode(plane)).rejects.toThrow(/does not narrow back/);
+    await expect(codec.decode(plane)).rejects.toThrow(
+      /coefficients span \[70000, 70000\], which uint32 holds but uint16 does not/,
+    );
+  });
+
+  // A derived resolution level: 5/3 low-pass values below zero under a data
+  // type inherited from an unsigned base array. The refusal names the type
+  // that holds them, and declaring that type decodes the same plane.
+  it("names the data type that holds a derived level's values", async () => {
+    const config = { name: "nd_lift", configuration: { version: "0.1", transforms: [] } };
+    const values = [-279, 0, 91, 2907];
+    const plane = new Uint8Array(Int32Array.from(values).buffer);
+    const unsigned = NdLift.fromConfig(config, { shape: [4], dtype: "uint16" });
+    await expect(unsigned.decode(plane)).rejects.toThrow(
+      "nd_lift decode: coefficients span [-279, 2907], which int16 holds but uint16 does " +
+        "not; the array's data_type is too narrow for this chunk, or the chunk is corrupt",
+    );
+    const signed = NdLift.fromConfig(config, { shape: [4], dtype: "int16" });
+    expect(await signed.decode(plane)).toEqual(
+      new Uint8Array(Int16Array.from(values).buffer),
+    );
   });
 
   it("reports dtypes without an integer path", async () => {

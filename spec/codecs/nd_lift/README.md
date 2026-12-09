@@ -160,6 +160,25 @@ must *detect* corruption rather than survive it should compose a checksum
 codec (`crc32c`) below this one. Decoders MUST reject coefficients that do not
 narrow back into the array's data type.
 
+That check is against the array's **declared** data type. Among the data types
+that share a plane the declared type has no other effect on decode: every type
+of at most 32 bits reads the same `int32` plane, and both 64-bit types read the
+same `int64` plane. The rejection therefore has two causes, a corrupt chunk and
+a data type too narrow for what the chunk stores. An error that reports the
+range the values span gives a reader the data type to declare if the type is
+the cause, but it does not tell the causes apart: a corrupt chunk can decode to
+any range, including one a valid chunk spans, and then reads under the wider
+type too. Telling them apart takes evidence from outside the values, such as a
+checksum codec below this one or a comparison with the data the array was
+derived from. The second cause arises when an array stores planes derived from
+another array's planes rather than from samples of its own type. A
+reduced-resolution level built from the low-pass band of a downstream image
+codec such as `htj2k` is the usual case: the reversible 5/3 low-pass is not
+bounded by its input's range, so the level can hold negative values although
+its base array is unsigned. Such an array needs a signed data type wide enough
+for its values. The plane's own type (`int32`, or `int64`) always is, because
+narrowing to it is the identity.
+
 ## Interoperability and compatibility
 
 The transform is specified over integers with explicit rounding, so

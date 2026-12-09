@@ -26,10 +26,12 @@ use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::plugin::{PluginCreateError, ZarrVersion};
 
-use ndic_codestream::container::ChunkHeader;
-use ndic_core::SampleType;
+use ndic_codestream::container::{ChunkHeader, PlaneEntry};
+use ndic_core::{Error, SampleType};
 
-use crate::htj2k::{Htj2kConfig, decode_chunk, decode_plane, encode_chunk};
+use crate::htj2k::{
+    EMPTY_SPAN, Htj2kConfig, chunk_refusal, decode_chunk, decode_plane, encode_chunk, widen_span,
+};
 
 /// The `htj2k` codec: independent HTJ2K codestreams per trailing 2D plane
 /// plus the coefficient-plane byte index
@@ -240,6 +242,35 @@ struct Htj2kPartialDecoder {
 
 type StorageByteRange = zarrs::storage::byte_range::ByteRange;
 
+/// One plane's byte range in its chunk, from its index entry.
+fn plane_range(entry: &PlaneEntry) -> StorageByteRange {
+    StorageByteRange::FromStart(entry.offset, Some(u64::from(entry.len)))
+}
+
+/// Most coded bytes one request of a refused sub-chunk read fetches. A chunk of a usual size
+/// takes one request or a few, and a refused read holds one such batch at a time, however large
+/// the chunk.
+const REFUSAL_BATCH_BYTES: u64 = 16 << 20;
+
+/// The planes of `entries` other than `skip`, in order, in batches of at most `budget` coded
+/// bytes; a plane larger than `budget` is a batch of its own.
+fn plane_batches(entries: &[PlaneEntry], skip: usize, budget: u64) -> Vec<Vec<usize>> {
+    let mut batches: Vec<Vec<usize>> = Vec::new();
+    let mut bytes = 0;
+    for (p, entry) in entries.iter().enumerate().filter(|&(p, _)| p != skip) {
+        let len = u64::from(entry.len);
+        match batches.last_mut() {
+            Some(batch) if bytes + len <= budget => batch.push(p),
+            _ => {
+                batches.push(vec![p]);
+                bytes = 0;
+            }
+        }
+        bytes += len;
+    }
+    batches
+}
+
 impl Htj2kPartialDecoder {
     /// Fetches `[header | index]` with two ranged reads (fixed header, then
     /// the declared remainder). `Ok(None)` when the chunk does not exist.
@@ -390,10 +421,9 @@ impl ArrayPartialDecoderTraits for Htj2kPartialDecoder {
             let entry = entries
                 .get(p)
                 .ok_or_else(|| CodecError::Other(format!("htj2k chunk index has no plane {p}")))?;
-            let Some(stream) = self.input_handle.partial_decode(
-                StorageByteRange::FromStart(entry.offset, Some(u64::from(entry.len))),
-                options,
-            )?
+            let Some(stream) = self
+                .input_handle
+                .partial_decode(plane_range(entry), options)?
             else {
                 return Ok(self.fill_bytes(indexer.len()));
             };
@@ -404,9 +434,72 @@ impl ArrayPartialDecoderTraits for Htj2kPartialDecoder {
                 window.extend_from_slice(&samples[at..at + sel_w]);
             }
             let mut bytes = Vec::with_capacity(window.len() * element);
-            crate::htj2k::narrow_samples(&window, self.dtype, &mut bytes).map_err(codec_err)?;
+            match crate::htj2k::narrow_samples(&window, self.dtype, &mut bytes) {
+                Ok(()) => {}
+                // Samples that do not fit the data type. The window's range would name a type
+                // for the window only, so the refusal names one that holds the chunk, as a
+                // whole-chunk read does. This plane is decoded whole already; the others are
+                // fetched through their index entries, a batch of at most REFUSAL_BATCH_BYTES per
+                // request, and decoded one at a time. A one-plane chunk needs no second read.
+                Err(refused @ Error::InvalidArgument { .. }) => {
+                    let mut span = widen_span(EMPTY_SPAN, &samples);
+                    for batch in plane_batches(entries, p, REFUSAL_BATCH_BYTES) {
+                        let ranges = batch.iter().map(|&q| plane_range(&entries[q]));
+                        let streams = self
+                            .input_handle
+                            .partial_decode_many(Box::new(ranges), options)?
+                            .ok_or_else(|| {
+                                CodecError::Other("htj2k chunk removed while it was read".into())
+                            })?;
+                        for stream in &streams {
+                            let plane = decode_plane(&header, stream).map_err(codec_err)?;
+                            span = widen_span(span, &plane);
+                        }
+                    }
+                    return Err(codec_err(chunk_refusal(span, self.dtype, refused)));
+                }
+                Err(err) => return Err(codec_err(err)),
+            }
             out.extend_from_slice(&bytes);
         }
         Ok(ArrayBytes::from(out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Index entries for planes of `lens` coded bytes, laid out one after another.
+    fn entries(lens: &[u32]) -> Vec<PlaneEntry> {
+        let mut offset = 0;
+        lens.iter()
+            .map(|&len| {
+                let entry = PlaneEntry::stored(offset, len, 0);
+                offset += u64::from(len);
+                entry
+            })
+            .collect()
+    }
+
+    /// A refused read fetches every plane but the one it refused, in plane order, in requests
+    /// bounded by their coded bytes; a plane over the bound is fetched alone.
+    #[test]
+    fn a_refused_read_fetches_the_other_planes_in_bounded_batches() {
+        let planes = entries(&[4, 3, 3, 9, 2, 2, 5]);
+        assert_eq!(
+            plane_batches(&planes, 0, 6),
+            [vec![1, 2], vec![3], vec![4, 5], vec![6]]
+        );
+        assert_eq!(
+            plane_batches(&planes, 2, 6),
+            [vec![0], vec![1], vec![3], vec![4, 5], vec![6]]
+        );
+        assert_eq!(
+            plane_batches(&planes, 6, REFUSAL_BATCH_BYTES),
+            [vec![0, 1, 2, 3, 4, 5]]
+        );
+        // A one-plane chunk: the refused plane is all of it.
+        assert!(plane_batches(&entries(&[7]), 0, REFUSAL_BATCH_BYTES).is_empty());
     }
 }
