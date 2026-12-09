@@ -1,5 +1,27 @@
 ## Unreleased
 
+### 💥 Breaking Changes
+
+- **zarr**: report `htj2k` samples that do not fit the data type as `Error::InvalidArgument`
+
+  `ndic_zarr::htj2k::decode_chunk` and `narrow_samples` returned
+  `Error::Codestream` ("malformed codestream at byte 0: …") when the decoded
+  samples left the requested `SampleType`'s range. They now return
+  `Error::InvalidArgument`, as `nd_lift`'s refusal of the same kind always has,
+  with a message naming the range the samples span and a data type to declare
+  instead: the smallest that holds them, is no narrower than the requested one,
+  and is signed if it is. `decode_chunk` reports the range of every plane of the
+  chunk; `narrow_samples` sees only the samples it is given, so the type it
+  names holds those and may not hold the chunk's other planes. The chunk is
+  usually intact and the array's data type too narrow for it (see
+  [Derived resolution levels](docs/usage/zarr.md#derived-resolution-levels)),
+  which a "malformed codestream" prefix contradicted. A malformed chunk or a
+  shape mismatch is still `Error::Codestream`. Migration: a caller that matched
+  `Error::Codestream` to catch a data-type mismatch matches
+  `Error::InvalidArgument` instead. The zarrs codec and the Python and
+  TypeScript bindings only stringify the error, so for them the message is all
+  that changes.
+
 ### 📦 Build
 
 - pin the Rust toolchain to 1.100.1

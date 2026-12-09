@@ -7,6 +7,8 @@ optional-dependency lanes.
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
@@ -69,6 +71,63 @@ def test_nd_lift_ht_series_roundtrips(dtype: str) -> None:
     # Every stored chunk is an htj2k container.
     chunks = [v.to_bytes() for k, v in store.items() if k.startswith("c/")]
     assert chunks and all(v[:4] == b"ndht" for v in chunks)
+
+
+@needs_native
+def test_a_derived_level_reads_once_its_data_type_is_signed(tmp_path) -> None:
+    """A level holding values below zero, declared with its base's ``uint16``.
+
+    That is a reduced-resolution level derived from an unsigned nd-lift-ht
+    array: the 5/3 low-pass is not bounded by its input's range. The refusal
+    names the data type that holds the values, and declaring a signed type in
+    the array metadata is the whole remedy. Every data type of at most 32 bits
+    shares the int32 coefficient plane, so the stored chunks are untouched.
+
+    The level sits in a group with consolidated metadata, as an OME-Zarr
+    pyramid does, so the edit is followed by a reconsolidation and the level
+    is read through the group, as the usage page says.
+    """
+    shape = chunks = (4, 32, 32)
+    z, y, x = np.meshgrid(*[np.arange(n) for n in shape], indexing="ij")
+    level = ((x * 97 + y * 31 + z * 5) % 3187 - 279).astype(np.int16)
+    assert (level.min(), level.max()) == (-279, 2907)
+    pipeline = codec_series(["z", "y", "x"], list(chunks), "int16", "nd-lift-ht", xy_levels=2)
+    assert [c["name"] for c in pipeline][-2:] == ["nd_lift", "htj2k"]
+    store = tmp_path / "volume.zarr"
+    array = zarr.open_group(str(store), mode="w").create_array(
+        "s3",
+        shape=shape,
+        chunks=chunks,
+        dtype="int16",
+        filters=pipeline[:-1],
+        serializer=pipeline[-1],
+        compressors=[],
+        fill_value=0,
+    )
+    array[...] = level
+
+    def edit(data_type: str) -> None:
+        metadata = json.loads((store / "s3" / "zarr.json").read_text())
+        metadata["data_type"] = data_type
+        (store / "s3" / "zarr.json").write_text(json.dumps(metadata))
+
+    def read() -> np.ndarray:
+        return zarr.open_group(str(store), mode="r")["s3"][...]
+
+    edit("uint16")
+    zarr.consolidate_metadata(str(store))
+    with pytest.raises(OverflowError, match="which int16 holds but uint16 does not"):
+        read()
+    # The level's own metadata alone: the group reads it from the consolidated copy.
+    edit("int16")
+    with pytest.raises(OverflowError, match="which int16 holds but uint16 does not"):
+        read()
+    for data_type in ("int16", "int32"):
+        edit(data_type)
+        zarr.consolidate_metadata(str(store))
+        back = read()
+        assert back.dtype == np.dtype(data_type)
+        np.testing.assert_array_equal(back, level)
 
 
 def _mixed_fixture_data() -> np.ndarray:

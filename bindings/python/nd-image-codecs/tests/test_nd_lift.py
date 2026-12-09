@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 
 import numpy as np
 import pytest
@@ -100,6 +101,106 @@ def test_empty_transform_list_widens_in_range_data() -> None:
     assert coeffs.dtype == np.dtype(np.int32)
     np.testing.assert_array_equal(coeffs, data.astype(np.int32))
     np.testing.assert_array_equal(_lift.inverse(coeffs, [], data.dtype), data)
+
+
+def test_decode_refusal_names_the_span_and_the_holding_dtype() -> None:
+    # A derived resolution level: 5/3 low-pass values below zero under a data
+    # type inherited from an unsigned base array. The whole text is pinned
+    # because the Rust codec raises the same string (`lift.rs` pins it too).
+    coeffs = np.array([-279, 0, 91, 2907], dtype=np.int32)
+    with pytest.raises(OverflowError) as refusal:
+        _lift.inverse(coeffs, [], np.uint16)
+    assert str(refusal.value) == (
+        "nd_lift decode: coefficients span [-279, 2907], which int16 holds but uint16 does "
+        "not; the array's data_type is too narrow for this chunk, or the chunk is corrupt"
+    )
+    # The data type the message names decodes the same plane.
+    back = _lift.inverse(coeffs, [], np.int16)
+    assert back.dtype == np.int16
+    np.testing.assert_array_equal(back, coeffs)
+
+
+@pytest.mark.parametrize(
+    ("dtype", "plane", "values", "expected"),
+    [
+        ("uint16", np.int32, [1, 70_000], "span [1, 70000], which uint32 holds but uint16"),
+        ("int8", np.int32, [0, 200], "span [0, 200], which int16 holds but int8"),
+        # The unsigned types as wide as their plane refuse only negative values,
+        # and the type named is the signed one of the same width.
+        ("uint32", np.int32, [-5, 10], "span [-5, 10], which int32 holds but uint32"),
+        ("uint64", np.int64, [-5, 10], "span [-5, 10], which int64 holds but uint64"),
+    ],
+)
+def test_decode_refusal_for_each_kind_of_data_type(
+    dtype: str, plane: type, values: list[int], expected: str
+) -> None:
+    with pytest.raises(OverflowError, match=re.escape(expected)):
+        _lift.inverse(np.array(values, dtype=plane), [], np.dtype(dtype))
+
+
+def test_decode_of_an_empty_plane_skips_the_range_check() -> None:
+    # An empty chunk has no span to report; NumPy's min() would raise on it.
+    back = _lift.inverse(np.zeros((0, 3), dtype=np.int32), [], np.uint8)
+    assert back.shape == (0, 3)
+    assert back.dtype == np.uint8
+
+
+@pytest.mark.parametrize(
+    ("lo", "hi", "name"),
+    [
+        (0, 0, "uint8"),
+        (0, 255, "uint8"),
+        (0, 256, "uint16"),
+        (0, 65_535, "uint16"),
+        (1, 70_000, "uint32"),
+        (0, 2**32 - 1, "uint32"),
+        (0, 2**32, "uint64"),
+        (0, 2**63 - 1, "uint64"),
+        (-1, -1, "int8"),
+        (-128, 127, "int8"),
+        (-129, 0, "int16"),
+        (-1, 128, "int16"),
+        (-279, 2907, "int16"),
+        (-32_768, 32_767, "int16"),
+        (-32_769, 0, "int32"),
+        (-1, 32_768, "int32"),
+        (-(2**31), 2**31 - 1, "int32"),
+        (-(2**31) - 1, 0, "int64"),
+        (-1, 2**31, "int64"),
+        (-(2**63), 2**63 - 1, "int64"),
+    ],
+)
+def test_holding_dtype_is_the_smallest_that_contains_the_range(
+    lo: int, hi: int, name: str
+) -> None:
+    # The same table as the Rust codec's `holding_dtype` test. uint8 adds
+    # nothing to the span, so these rows are the span's own smallest type.
+    assert _lift._holding_dtype(lo, hi, np.dtype("uint8")) == name
+
+
+@pytest.mark.parametrize(
+    ("lo", "hi", "declared", "name"),
+    [
+        (-279, 2907, "uint16", "int16"),
+        (-5, 10, "uint16", "int16"),
+        (0, 2907, "int8", "int16"),
+        (0, 200, "int8", "int16"),
+        (0, 40_000, "int16", "int32"),
+        (-40_000, 9, "uint16", "int32"),
+        (-5, 10, "uint32", "int32"),
+        (-5, 10, "uint64", "int64"),
+        (0, 300, "uint8", "uint16"),
+        (0, 70_000, "uint16", "uint32"),
+    ],
+)
+def test_holding_dtype_is_no_narrower_than_the_declared_type(
+    lo: int, hi: int, declared: str, name: str
+) -> None:
+    # The same rows as the Rust codec's test of the same name. A type narrower
+    # than the declared one, or of the other sign, would let two refusals name
+    # each other ([-5, 10] under uint16 naming int8, whose refusal of [0, 2907]
+    # names uint16 back).
+    assert _lift._holding_dtype(lo, hi, np.dtype(declared)) == name
 
 
 def test_malformed_transforms_raise_value_errors() -> None:
