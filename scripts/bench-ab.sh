@@ -4,7 +4,8 @@
 #   scripts/bench-ab.sh [BASE]              # BASE defaults to origin/main
 #   scripts/bench-ab.sh --force             # also when no benchmarked path changed
 #   scripts/bench-ab.sh --filter lift/      # only the Rust workloads matching "lift/"
-#   scripts/bench-ab.sh --format markdown   # any format `ndic-bench compare` takes
+#   scripts/bench-ab.sh --format markdown   # any format `ndic-bench compare` takes; markdown is
+#                                           # the pull request's report (chart, failures, summary)
 #   scripts/bench-ab.sh --changed           # exit 0 if a benchmarked path changed, 1 if none
 #   scripts/bench-ab.sh --fabro             # as a stage of a Fabro run (see below)
 #
@@ -21,17 +22,23 @@
 # a row regresses only when it was slower in every round. The times shown are that
 # round's, so a row's change is the least the checkout lost, or the most it gained.
 #
-# The report goes to stdout and everything else to stderr. Exit status, as `ndic-bench`
-# has it: 0 clean (or nothing to compare), 1 a regression, anything else a run that broke.
+# The report goes to stdout and everything else to stderr. With --format markdown the report
+# is the short one a pull request is shown, the table with every row goes to stderr with
+# the rest, and a run that breaks before its report says so on stdout. Exit status, as
+# `ndic-bench` has it: 0 clean (or nothing to compare), 1 a regression, anything else a
+# run that broke. A run that broke with 1 (a lane that crashed) exits 2.
 #
 # The Python lanes need `zarr>=3.1`, `numpy` and `numcodecs` importable by `python3`. Each
 # side's own package is built into a directory of its own; nothing is installed into the
-# environment. With --filter the Python lanes are skipped.
+# environment. With --filter the Python lanes are skipped. A filter that only workloads
+# this checkout adds match has nothing to gate; one that none of its workloads match is a
+# run that broke.
 #
 # --fabro: the base comes from .fidfab/run.env, the report goes to
-# .fidfab/reviews/benchmark.md and the last line of output is the label the workflow
-# graph routes on. The exit status is then always 0: a regression is an outcome the graph
-# expects, and a failed node would end the run.
+# .fidfab/reviews/benchmark.md and the rest to .fidfab/reviews/benchmark.log, which the
+# report names, and the last line of output is the label the workflow graph routes on.
+# The exit status is then always 0: a regression is an outcome the graph expects, and a
+# failed node would end the run.
 #
 # shortcut: the report shows one round per row because `ndic-bench compare` takes one
 # record per benchmark; teach it rounds (the median change to show, every round to gate)
@@ -53,13 +60,16 @@ readonly ROUNDS=5
 readonly PY_SAMPLES=10
 
 base_rev="" force=false only_changed=false filter="" format=ascii fabro=false
+# An option without its value is misuse, which exits 2: `${2:?}` would exit 1, the status
+# of a regression (and, with --changed, of nothing changed).
+needs_value() { [[ -n "${2:-}" ]] || { echo "bench-ab: $1 needs a value" >&2; exit 2; }; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --force) force=true; shift ;;
     --changed) only_changed=true; shift ;;
     --fabro) fabro=true; shift ;;
-    --filter) filter="${2:?--filter needs a value}"; shift 2 ;;
-    --format) format="${2:?--format needs a value}"; shift 2 ;;
+    --filter) needs_value "$@"; filter="$2"; shift 2 ;;
+    --format) needs_value "$@"; format="$2"; shift 2 ;;
     -h|--help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     -*) echo "bench-ab: unknown option $1 (see --help)" >&2; exit 2 ;;
     *) base_rev="$1"; shift ;;
@@ -76,19 +86,61 @@ if $fabro; then
   $force && args+=(--force)
   [[ -n "$filter" ]] && args+=(--filter "$filter")
   status=0
+  # The report names its log (run_log), which is this file here.
+  log=.fidfab/reviews/benchmark.log
   # Run as a process of its own: called in a condition, a function would lose `set -e`.
-  "$0" "${args[@]}" > .fidfab/reviews/benchmark.md 2> >(tee .fidfab/reviews/benchmark.log >&2) || status=$?
+  BENCH_AB_LOG="$log" "$0" "${args[@]}" > .fidfab/reviews/benchmark.md 2> >(tee "$log" >&2) ||
+    status=$?
   case "$status" in
     0) label=ok ;;
     1) label=regressed ;;
+    # The run's own notice says so already; this is for one that died before it could.
     *) label=regressed
-       printf '\nThe benchmarks could not run (exit %s). The log is `.fidfab/reviews/benchmark.log`.\n' \
-         "$status" >> .fidfab/reviews/benchmark.md ;;
+       [[ -s .fidfab/reviews/benchmark.md ]] ||
+         printf 'The benchmarks could not run (exit %s). The log is `%s`.\n' \
+           "$status" "$log" >> .fidfab/reviews/benchmark.md ;;
   esac
   cat .fidfab/reviews/benchmark.md >&2
   echo "{\"preferred_next_label\":\"$label\"}"
   exit 0
 fi
+
+# This run's log: the file the --fabro wrapper tees it to (BENCH_AB_LOG), or on GitHub
+# Actions a link the pull request comment can carry.
+run_log() {
+  if [[ -n "${BENCH_AB_LOG:-}" ]]; then
+    echo "\`$BENCH_AB_LOG\`"
+  elif [[ -n "${GITHUB_RUN_ID:-}" && -n "${GITHUB_REPOSITORY:-}" ]]; then
+    echo "the log of [the run that wrote this](${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+  else
+    echo "the log of the run that wrote this"
+  fi
+}
+
+# In markdown, stdout is the pull request comment. A run that ends before its report (a
+# base that is not fetched, a side that does not build, a lane that crashes, a comparison
+# that fails) would leave it empty, and the sticky comment would keep the last push's
+# report, which may well say `no regression`: this says the run could not, instead. It
+# reads the status the run exits with, so it comes first in the trap, and sets the one the
+# trap exits with: a run that broke with 1 (a lane that crashed, a `cp` or `mktemp` that
+# failed) exits 2, since 1 says a regression. A run that is killed is not among those it
+# covers: a GitHub runner cancels a step (a cancelled run, a job's timeout) by signalling
+# the step's shell alone, so this script never sees it and runs on until the job kills it.
+# Only the workflow can say so.
+reported=false
+broke() {
+  exited=$?
+  if ! $reported && ((exited)); then
+    ((exited > 1)) || exited=2
+    if [[ "$format" == markdown ]]; then
+      printf '### Benchmarks: ⚠️ could not run\n\nThe run exited with status %s before it had a report. Its error is in %s.\n' \
+        "$exited" "$(run_log)"
+    fi
+  fi
+}
+# Until the run has something to clean up, the notice alone; the trap below replaces this
+# one. Not for --changed, whose status is an answer and whose stdout is no report.
+$only_changed || trap 'broke; exit "$exited"' EXIT
 
 base="$(git merge-base "${base_rev:-origin/main}" HEAD)" || {
   echo "bench-ab: no merge base of ${base_rev:-origin/main} and HEAD (is the base fetched?)" >&2
@@ -116,7 +168,9 @@ cleanup() {
   rm -rf "$tmp"
   git worktree prune
 }
-trap cleanup EXIT
+
+# scripts/tests/test_bench_ab.py runs run_log, broke, report and measure on their own.
+trap 'broke; cleanup; exit "$exited"' EXIT
 git worktree prune   # a run that was killed leaves its worktree registered
 git worktree add --quiet --detach "$wt" "$base" >&2
 
@@ -151,9 +205,16 @@ measure() {
         python3 "$lane" --samples "$PY_SAMPLES" --out "$out" > /dev/null
     done
   fi
-  # ndic-bench writes to target/benchmarks/<git hash>/ under its working directory.
+  # ndic-bench writes to target/benchmarks/<git hash>/ under its working directory, and
+  # nothing when no workload matches the filter. The base may have none, the filter naming a
+  # workload this checkout adds; the checkout must have some, or nothing was measured.
   (cd "$out/cwd" && "$3/release/ndic-bench" run --quiet ${filter:+--filter "$filter"}) > /dev/null
-  cp -R "$out"/cwd/target/benchmarks/*/. "$out"/
+  if [[ -d "$out/cwd/target/benchmarks" ]]; then
+    cp -R "$out"/cwd/target/benchmarks/*/. "$out"/
+  elif [[ "$1" == head ]]; then
+    echo "bench-ab: this checkout has no Rust benchmark${filter:+ matching \"$filter\"}" >&2
+    exit 2
+  fi
   rm -rf "$out/cwd"
 }
 
@@ -171,6 +232,7 @@ done
 
 # For each benchmark, the pair of records of the round in which the checkout did best
 # against the base. A benchmark the base does not have keeps its first round.
+# scripts/tests/test_bench_ab.py runs this program on its own.
 python3 - "$tmp/rounds" "$tmp/picked" <<'PY'
 import json, pathlib, shutil, sys
 
@@ -191,14 +253,39 @@ for key, (_, base, head) in best.items():
         if record.exists():
             (picked / side / key).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(record, picked / side / key)
+# A base that has none of the checkout's benchmarks (every one renamed or new) is an
+# empty base, not a missing one: the report says nothing was gated, not that it broke.
+(picked / "base").mkdir(parents=True, exist_ok=True)
 PY
 
-case "$format" in
-  ascii|markdown)
-    echo "Base \`${base:0:7}\` against \`$(git rev-parse --short HEAD)\`, $ROUNDS rounds on this machine. Each row is the round in which the checkout did best against the base: a row regresses only when it was slower in every round."
-    echo ;;
-esac
-status=0
-"$head_target/release/ndic-bench" compare "$tmp/picked/base" "$tmp/picked/head" \
-  --gate both --fail-on-regression --format "$format" || status=$?
-exit "$status"
+# report <ndic-bench> <base records> <head records>: the comparison in $format, then how to
+# read it, and the status of `ndic-bench compare`. A status other than 0 (clean) or 1
+# (regressed) is a comparison that broke: it has printed no report, and `broke` says so.
+report() {
+  # The markdown report tabulates only what did not pass. Whoever wants to know which
+  # benchmarks make up a bar of its chart finds every row in the log: the CI job's, or
+  # .fidfab/reviews/benchmark.log in a Fabro run. It goes first, so that in a terminal the
+  # report below prints in one piece, and without its `regressed:` lines, which the
+  # report's own run prints: `>&2 2>/dev/null`, in that order.
+  if [[ "$format" == markdown ]]; then
+    "$1" compare "$2" "$3" --gate both --format ascii >&2 2>/dev/null || true
+  fi
+  local status=0
+  "$1" compare "$2" "$3" --gate both --fail-on-regression --format "$format" || status=$?
+  ((status <= 1)) || return "$status"
+  reported=true
+  # How to read the report, under it: a pull request comment should open with the
+  # verdict. Only for the formats a person reads.
+  if [[ "$format" == ascii || "$format" == markdown ]]; then
+    local note
+    note="Base \`${base:0:7}\` against \`$(git rev-parse --short HEAD)\`, $ROUNDS rounds on this machine. Each benchmark is shown in the round in which the checkout did best against the base: the changes lean faster for it, and a benchmark regresses on time only when it was slower in every round. Its compression ratio is the same in every round and gates on its own, whatever its time."
+    if [[ "$format" == markdown ]]; then
+      note+=" The table with a row for every benchmark is in $(run_log)."
+    fi
+    printf '\n%s\n' "$note"
+  fi
+  return "$status"
+}
+
+# Its status is the script's: under `set -e` any but 0 ends the run with it.
+report "$head_target/release/ndic-bench" "$tmp/picked/base" "$tmp/picked/head"
