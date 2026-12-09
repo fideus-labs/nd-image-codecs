@@ -35,7 +35,7 @@ fn conformance_vectors() {
         "fixture semantics version must match this build"
     );
     let cases = doc["cases"].as_array().expect("cases");
-    assert!(!cases.is_empty());
+    assert_ne!(cases.as_slice(), [] as [Value; 0]);
     for case in cases {
         let name = case["name"].as_str().expect("name");
         assert_eq!(

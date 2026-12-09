@@ -44,7 +44,8 @@ anyone building against the crates.
     unaffected, since they ship compiled. Building either binding from source
     requires 1.98.
 
-  `rust-toolchain.toml` pins 1.98.0, so contributors are moved automatically.
+  `rust-toolchain.toml` pins a stable release at or above that floor, so
+  contributors are moved automatically.
   See [Rust 1.98 Adoption](docs/development/rust-198/index.md) for the whole
   migration in one page, and
   [Adoption Notes](docs/development/rust-198/adoption-notes.md) for the
@@ -159,8 +160,8 @@ anyone building against the crates.
   `ndic-lift`, `ndic-zfp`, and `ndic-zarr` inherited `homepage` from the
   workspace but not `readme`, so cargo found no README in their own directories
   and published none — their crates.io pages have rendered empty since 0.1.0.
-  All seven published crates now inherit both. This is packaging metadata only;
-  no code, no dependency, and no version changed.
+  All seven published crates now inherit `readme`. This is packaging metadata
+  only; no code, no dependency, and no version changed.
 
 - keep `__pycache__` out of the Python wheel
 
@@ -169,6 +170,30 @@ anyone building against the crates.
   interpreter versions the wheel was not built against. The release workflow
   never produced one (every job builds from a fresh checkout); the hand-publish
   path in [Publishing](docs/development/publishing.md) did.
+
+- pin the Rust toolchain to 1.100.1
+
+  `rust-toolchain.toml` moves from 1.98.0 to 1.100.1, the current stable
+  release, so that is what contributors, CI, and the release builds of the
+  wheels and the WASM bundle compile with. **The minimum supported Rust version
+  stays 1.98**: nothing here needs a newer standard library, and the workspace
+  was built and tested on 1.98.0 after the change. No encoded byte moved under
+  the new compiler either, which was checked by comparing whole outputs: `ndic`
+  built in release from before the change with 1.98.0 and from after it with
+  1.100.1 writes identical files for all 16 cases of the cross-validation
+  matrix (`nd-delta`, `nd-lift-ht`, and `nd-zfp`, lossy ZFP included, Zarr
+  metadata included), identical HTJ2K codestreams for each of 11 synthetic
+  images under 26 encoder settings (286 codestreams), and identical re-encodes
+  of the 15 OpenJPH corpus streams it decodes; the WASM bundle built each way
+  writes the same 16 stores.
+  The exactness suites named under ⚡ Performance above also pass on the new
+  compiler unchanged, against a freshly built OpenJPH.
+
+  Cargo 1.100 reports dependencies that nothing uses, and the published
+  manifests lose them: `bytemuck` in `ndic-core` and `ndic-htj2k`, `tracing` and
+  `tracing-subscriber` in `ndic-cli` (ten packages fewer in its tree), and
+  `js-sys` in the `wasm` feature of `ndic-zarr`. The seven crates also drop
+  `homepage`, which repeated `repository`.
 
 ## v0.2.5 (2026-08-21)
 
