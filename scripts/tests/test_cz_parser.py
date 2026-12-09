@@ -32,6 +32,12 @@ def test_footer_after_other_footers_is_breaking():
         assert (m["change_type"], m["message"]) == ("BREAKING CHANGE", "use the new API")
 
 
+def test_a_leading_type_line_is_kept():
+    # What the parser did before it skipped footers: the first line wins.
+    m = PARAGRAPH.match("fix: retain alpha\nfeat: retain beta")
+    assert (m["change_type"], m["message"]) == ("fix", "retain alpha\nfeat: retain beta")
+
+
 def test_prose_paragraph_is_not_an_entry():
     assert PARAGRAPH.match("The loop recomputed `pos + 2 + len`.\nNote: twice.") is None
 
