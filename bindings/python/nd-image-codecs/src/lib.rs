@@ -167,6 +167,9 @@ fn nd_zfp_decode<'py>(
 
 /// The native module. Registered as `nd_image_codecs._nd_image_codecs`.
 #[pymodule]
+// The function carries the Python module's name, underscore and all, and its one use is in
+// the code `#[pymodule]` generates.
+#[allow(clippy::used_underscore_items)]
 fn _nd_image_codecs(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(htj2k_encode, m)?)?;

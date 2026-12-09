@@ -41,6 +41,17 @@ producing the LL/HL/LH/HH subband tree; each resulting subband plane feeds the
 HT block coder. Row transforms are SIMD-vectorized along `x`; column transforms
 process multiple columns per register, mirroring OpenJPH's per-ISA transform
 files ([OpenJPH `transform/`](https://github.com/aous72/OpenJPH/tree/master/src/core/transform)).
+For the reversible 5/3 kernel the per-ISA lanes are the row-lifting kernels in
+[`dwt/simd.rs`](https://github.com/fideus-labs/nd-image-codecs/blob/main/crates/ndic-htj2k/src/dwt/simd.rs),
+and the lane is chosen once per transform call: AVX2 is selected at runtime via
+`is_x86_feature_detected!`, NEON is the aarch64 baseline and needs no detection, and
+every other target takes portable autovectorizable loops. On `wasm32-unknown-unknown`
+those loops compile with `simd128`, which `.cargo/config.toml` enables for that target.
+A set `RUSTFLAGS` replaces that table, though, so a build that sets it gets no
+`simd128` unless it passes `-C target-feature=+simd128` itself. The release
+workflow sets no `RUSTFLAGS`, so the published WASM bundle has `simd128`. CI's
+`typescript` job inherits the workflow's `RUSTFLAGS` and builds without it.
+NEON is a first-class lane here; in OpenJPH it is still a placeholder.
 
 The plane codec is intentionally **2D only**. All depth/time/channel
 decorrelation happens upstream in `nd_lift`, keeping the `htj2k` codestream pure

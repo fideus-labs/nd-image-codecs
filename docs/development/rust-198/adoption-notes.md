@@ -48,9 +48,10 @@ wheels and prebuilt WASM, so end users of *those* are unaffected — but anyone 
 them from source needs 1.98 too. This is a consumer-visible change and is recorded in
 `CHANGELOG.md` as one.
 
-The counterweight is that 1.98 is a stable release, `rust-toolchain.toml` pins it, and
-CI's `dtolnay/rust-toolchain@stable` jobs honour that pin — so contributors get the
-right compiler automatically and nobody has to know the number.
+The counterweight is that 1.98 is a stable release, `rust-toolchain.toml` pinned it (it
+names a newer stable release now, and the MSRV is unchanged), and CI's
+`dtolnay/rust-toolchain@stable` jobs honour that pin — so contributors get the right
+compiler automatically and nobody has to know the number.
 
 ## What the phases must not break
 

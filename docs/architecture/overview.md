@@ -97,12 +97,12 @@ The workspace forms an acyclic graph:
 | `ndic-zarr` | The three Zarr v3 codecs + `codec_series` builder | — |
 | `ndic-cli` | `ndic` binary | `ojph_compress` / `ojph_expand` |
 
-Two deliberate departures from the C++ references: **multithreading** (OpenJPH
-is single-threaded; nd-image-codecs parallelizes across code-blocks with
-`rayon`) and **runtime-dispatched SIMD in Rust** (`core::arch` intrinsics
-behind `is_x86_feature_detected!` / `is_aarch64_feature_detected!`, with a
-portable `wide` fallback — including first-class NEON, which OpenJPH still
-stubs out).
+One deliberate departure from the C++ references: **SIMD lanes in Rust**
+(`core::arch` intrinsics — AVX2 behind `is_x86_feature_detected!`, NEON as
+the aarch64 baseline — with hand-written autovectorizable loops as the
+portable fallback; NEON is first-class here, where OpenJPH still stubs it
+out). Like OpenJPH, every codec is single-threaded: parallelism across chunks
+is the caller's business.
 
 ## Data model
 

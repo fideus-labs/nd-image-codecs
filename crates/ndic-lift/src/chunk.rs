@@ -383,10 +383,10 @@ mod tests {
                     let mut chunk: Vec<i32> = Vec::new();
                     forward(&mut chunk, shape, &steps)
                         .unwrap_or_else(|e| panic!("forward {shape:?} d{dimension}: {e}"));
-                    assert!(chunk.is_empty());
+                    assert_eq!(chunk, [] as [i32; 0]);
                     inverse(&mut chunk, shape, &steps)
                         .unwrap_or_else(|e| panic!("inverse {shape:?} d{dimension}: {e}"));
-                    assert!(chunk.is_empty());
+                    assert_eq!(chunk, [] as [i32; 0]);
                 }
             }
         }

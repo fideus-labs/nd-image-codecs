@@ -159,8 +159,6 @@ implementing anything.
 | --- | --- | --- |
 | `thiserror` | 2 | Error derive for `ndic_core::Error` and `SeriesError` |
 | `serde` / `serde_json` | 1 | Codec-series JSON metadata |
-| `rayon` | 1 | Declared in `[workspace.dependencies]`, **used by no crate** — every codec is single-threaded and parallelism is the caller's business (see the [unsafe audit](./docs/development/rust-198/unsafe-audit.md)) |
-| `wide` | 0.7 | Also declared and unused; the portable SIMD fallback lanes are hand-written autovectorizable loops |
 | `zarrs` | 0.23 | Zarr v3 codec traits + plugin registry (feature-gated) |
 | `inventory` | 0.3 | Link-time registration: zarrs codec + bench entries |
 | `zfp-rs` | 0.1 | Pure-Rust ZFP core, bit-identical to the C reference on little-endian targets (the `zfp` codec) |

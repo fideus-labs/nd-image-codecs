@@ -55,7 +55,8 @@ impl<'a> RevReader<'a> {
             size: (scup as i32) - 2,
             tmp,
             bits: 4 - u32::from((tmp & 7) == 7),
-            unstuff: (d | 0xF) > 0x8F,
+            // OpenJPH has `(d | 0xF) > 0x8F` here: the same test, since `0x8F` ends in four ones.
+            unstuff: d > 0x8F,
         };
         r.read();
         r
@@ -340,7 +341,7 @@ pub(crate) fn unstuff_vlc(coded: &[u8], lcup: usize, scup: usize, out: &mut Vec<
     // The interface byte's high nibble keeps 3 bits when its low three are all ones.
     let mut acc = u64::from(d >> 4);
     let mut nbits = 4 - u32::from((d >> 4) & 7 == 7);
-    let mut after_8f = (d | 0xF) > 0x8F;
+    let mut after_8f = d > 0x8F;
     let bytes = &coded[lcup - scup..lcup - 2];
     let (tail, chunks) = bytes.as_rchunks::<8>();
     for &chunk in chunks.iter().rev() {
@@ -845,6 +846,39 @@ mod tests {
             let got = dec.fetch() & ((1 << n) - 1);
             assert_eq!(got, w, "word {w:#x}/{n}");
             dec.advance(n);
+        }
+    }
+
+    /// The interface byte `d = coded[lcup - 2]` decides whether the next VLC byte is stuffed.
+    /// `OpenJPH` tests `(d | 0xF) > 0x8F`; both readers test `d > 0x8F`. Checks every `d`
+    /// against a model written with `OpenJPH`'s expression: a following byte whose low 7 bits are
+    /// all ones keeps 7 bits exactly when that holds, which moves the byte after it.
+    #[test]
+    // The model keeps `OpenJPH`'s redundant mask on purpose: it is the expression under comparison.
+    #[allow(clippy::ineffective_bit_mask)]
+    fn interface_byte_stuffing_matches_openjph_for_every_byte() {
+        for d in 0..=0xFFu8 {
+            for b in [0x00u8, 0x3F, 0x7F, 0xFF] {
+                for c in [0x01u8, 0xA5] {
+                    let coded = [c, b, d, 0];
+                    let nibble = u32::from(d >> 4);
+                    let nb = 4 - u32::from(nibble & 7 == 7);
+                    let stuffed = (d | 0xF) > 0x8F && b & 0x7F == 0x7F;
+                    let want = nibble
+                        | (u32::from(b) << nb)
+                        | (u32::from(c) << (nb + 8 - u32::from(stuffed)));
+                    let mut reader = RevReader::new_vlc(&coded, 4, 4);
+                    assert_eq!(reader.fetch(), want, "reader d {d:#x} b {b:#x} c {c:#x}");
+                    let mut clean = Vec::new();
+                    unstuff_vlc(&coded, 4, 4, &mut clean);
+                    let mut bits = CleanBits::default();
+                    assert_eq!(
+                        bits.fetch(&clean),
+                        want,
+                        "unstuff d {d:#x} b {b:#x} c {c:#x}"
+                    );
+                }
+            }
         }
     }
 

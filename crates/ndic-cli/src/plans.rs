@@ -536,8 +536,8 @@ mod tests {
         let steps = lift_steps(Some(series)).unwrap();
         assert_eq!(steps.len(), 1);
         assert_eq!(steps[0].dimension, 1);
-        assert!(lift_steps(None).unwrap().is_empty());
-        assert!(lift_steps(Some("[]")).unwrap().is_empty());
+        assert_eq!(lift_steps(None).unwrap(), [] as [AxisTransform; 0]);
+        assert_eq!(lift_steps(Some("[]")).unwrap(), [] as [AxisTransform; 0]);
         assert!(lift_steps(Some("not json")).is_err());
     }
 }

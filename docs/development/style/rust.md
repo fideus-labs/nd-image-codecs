@@ -6,9 +6,16 @@ description: 'The Rust conventions every change is held to: pinned toolchain, wo
 
 ## Toolchain
 
-Rust 1.98+ (pinned in [`rust-toolchain.toml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/rust-toolchain.toml); the MSRV is
-set by this workspace, not by a dependency — the codecs adopt 1.98 standard-library
-APIs directly), edition 2024. Standard `rustfmt` defaults (no `rustfmt.toml`).
+Rust 1.98+, edition 2024. 1.98 is the MSRV (`rust-version` in the root `Cargo.toml`), set by
+this workspace, not by a dependency — the codecs adopt 1.98 standard-library APIs directly.
+Contributors and CI build with the newer stable release pinned in
+[`rust-toolchain.toml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/rust-toolchain.toml),
+so `clippy` and `rustfmt` are that release's. CI's `msrv` job holds the floor: it checks the
+workspace on 1.98.0 itself, every target and the CLI's `zarr` feature, plus the aarch64-only
+NEON lane and the `wasm` feature. Clippy's `incompatible_msrv` also reads `rust-version` and flags a standard-library
+API stabilised after it, but only in code the x86-64 `clippy` job compiles, never in test
+code (`#[cfg(test)]` modules and integration tests), and never new language syntax.
+Standard `rustfmt` defaults (no `rustfmt.toml`).
 
 ## Clippy
 
