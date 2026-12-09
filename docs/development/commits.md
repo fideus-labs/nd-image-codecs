@@ -35,8 +35,12 @@ The types above map to the changelog's sections: `feat` → ✨ Features, `fix` 
 🐛 Bug Fixes, `perf` → ⚡ Performance, `refactor` → ♻️ Refactoring, `docs` →
 📚 Documentation, `bench` → 📊 Benchmarks, `test` → 🧪 Tests, `build` →
 📦 Build, `ci` → 🤖 Continuous Integration, `style` → 🎨 Style, `chore` →
-🧹 Chores, `revert` → ⏪ Reverts. A `!` before the colon (`feat(zfp)!:`) moves
-the entry to 💥 Breaking Changes. `release:` is the one type deliberately kept
+🧹 Chores, `revert` → ⏪ Reverts. A breaking change takes a `!` before the colon
+(`feat(zfp)!:`) *and* a `BREAKING CHANGE:` footer paragraph: the footer is what
+reaches 💥 Breaking Changes, as its own entry, while the subject stays in its
+type's section. The entry runs to the end of the footer's paragraph, so put any
+other trailers (`Refs:`, `Co-Authored-By:`) above it or in a paragraph of their
+own. `release:` is the one type deliberately kept
 out of the changelog — those commits carry version bumps, which the release
 heading already states.
 

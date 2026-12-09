@@ -40,7 +40,16 @@ major_version_zero = true
 #
 # `release` is deliberately absent from the list: those commits carry version
 # bumps, which the release notes already state in their heading.
-commit_parser = "^((?P<change_type>feat|fix|perf|refactor|docs|test|bench|build|ci|chore|style|revert)(?:\\((?P<scope>[^()\r\n]*)\\)|\\()?(?P<breaking>!)?|\\w+!):\\s(?P<message>.*)?"
+#
+# `BREAKING CHANGE` is listed because commitizen also runs this parser over
+# each body paragraph: that is how a `BREAKING CHANGE:` footer reaches
+# 💥 Breaking Changes. A `!` in the subject alone does not move the entry.
+# The leading `(?:…)??` steps over footer lines (`Refs: #123`, with any
+# indented continuation lines) above a `BREAKING CHANGE:` footer in the same
+# paragraph, since commitizen matches only from a paragraph's start. It skips
+# only on the way to that footer, and only when the paragraph does not open
+# with a type line, so no other body text becomes an entry.
+commit_parser = "^(?:(?:[\\w-]+(?:: | #)[^\\r\\n]*\\n(?:[ \\t][^\\r\\n]*\\n)*)+(?=BREAKING CHANGE:))??((?P<change_type>BREAKING CHANGE|feat|fix|perf|refactor|docs|test|bench|build|ci|chore|style|revert)(?:\\((?P<scope>[^()\r\n]*)\\)|\\()?(?P<breaking>!)?|\\w+!):\\s(?P<message>.*)?"
 # Which commits are considered at all. Anything shaped like a Conventional
 # Commit gets past this; `commit_parser` above is what decides the section.
 changelog_pattern = "^((BREAKING[\\-\\ ]CHANGE|\\w+)(\\(.+\\))?!?):"

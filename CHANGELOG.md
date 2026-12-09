@@ -1,33 +1,4 @@
-<!-- Hand-written ahead of the generator. CHANGELOG.md is produced by
-     `uvx --from commitizen==4.17.0 cz changelog --incremental` (see .cz.toml), which
-     inserts the next `## vX.Y.Z` section below this point from the Conventional
-     Commits themselves.
-
-     Merge this Unreleased block into that section by hand at release time —
-     do NOT just delete it. Two things the generator does not reproduce, both
-     confirmed by running
-     `uvx --from commitizen==4.17.0 cz changelog --unreleased-version=v0.3.0 --dry-run`
-     on this branch:
-
-     1. Every commit of the Rust 1.98 migration except the MSRV bump itself
-        carries a `MAESTRO: ` subject prefix. `.cz.toml`'s `commit_parser` is
-        applied with `re.match`, so it anchors on the type and none of them
-        parse — each is dropped silently, and the MSRV bump is all of this
-        branch's work that survives into the generated section. Stripping the
-        prefix from those subjects before tagging is the other way out.
-     2. `!` alone does not reach 💥 Breaking Changes here: the MSRV commit is
-        `build!:` and renders under 📦 Build. `change_type_map` can only rename
-        a `change_type` the parser captured, and the parser's breaking
-        alternative (`\w+!`) captures none — so no commit shape reaches that
-        section without a `.cz.toml` change. -->
-
-## Unreleased
-
-**Nothing this release encodes or decodes changes — in any codec, lossy or
-lossless.** The Rust 1.98 migration is byte-compatible with 0.2.4 in both
-directions; the evidence is under ⚡ Performance below. What *is*
-consumer-visible is the new Rust 1.98 floor, which is a hard requirement for
-anyone building against the crates.
+## v0.3.0 (2026-12-08)
 
 ### 💥 Breaking Changes
 
@@ -60,8 +31,76 @@ anyone building against the crates.
   `new_in(&buf, &buf[n..], base)`, and callers drop the matching `n +` from what
   `terminate()` returns. `HeaderBitReader::new` is unchanged.
 
+### ✨ Features
+
+- **htj2k**: store planes that HT coding would not shrink
+- **zarr**: cap htj2k levels by chunk plane size in codec_series
+
+### 🐛 Bug Fixes
+
+- **ci**: skip footer lines only on the way to a breaking-change footer
+- **ci**: keep a paragraph's first entry when skipping footer lines
+- **ci**: find a breaking-change footer below other footers
+- **ci**: put breaking-change footers in the changelog's breaking section
+- **codestream**: refuse tile-parts too long for a 32-bit Psot
+- **codestream**: split resolutions past 2^15 into maximal precincts
+- **py**: write the OME-Zarr lane's arrays with zarr-python
+- address the CodeRabbit review on the 1.98 adoption PR
+- **scripts**: stop --help truncating the re-measure script's header
+
 ### ⚡ Performance
 
+- **htj2k**: inline the MagSgn writer's flush
+- **htj2k**: load each quad's rows with one bounds check apiece
+- **codestream**: borrow a single tile-part's body when decoding
+- **zarr**: range-check decoded htj2k samples in 32-bit lanes
+- **codestream**: write packet data straight into the codestream
+- **htj2k**: lift short DWT rows through the 4-wide row kernels
+- **htj2k**: flush MagSgn twice per quad for 15 to 28-bit words
+- **htj2k**: stream each inverse DWT level in one pass
+- **htj2k**: stream each forward DWT level in one pass
+- **htj2k**: mask the EMB pattern instead of branching on u
+- **htj2k**: merge codewords and flush the stream writers per quad
+- **htj2k**: overlap VLC and MagSgn decoding across quad rows
+- **codestream**: clamp decoded samples in 32-bit lanes
+- **htj2k**: load both quads of a pair before coding the first
+- **htj2k**: inline the VLC and MagSgn stream writers
+- **htj2k**: read past unstuffed streams as constant padding
+- **htj2k**: read VLC codewords from registers with a branchless refill
+- **htj2k**: reuse block encoder buffers across code-blocks
+- **htj2k**: reuse block decoder buffers across code-blocks
+- **codestream**: store each tag tree in a single allocation
+- **htj2k**: unstuff MagSgn segments eight bytes at a time
+- **htj2k**: decode MagSgn samples at known offsets in an unstuffed buffer
+- **cli**: write raw samples and 3D volumes with whole-sample stores
+- **cli**: load raw and PNG samples with one unaligned read each
+- **htj2k**: store VLC bytes four at a time
+- **htj2k**: store MagSgn bytes four at a time
+- **htj2k**: load bit-reader words with one unaligned read
+- **htj2k**: drop the redundant significance test from the EMB pattern
+- **htj2k**: load quad samples without branching on significance
+- **htj2k**: walk MagRef samples with trailing_zeros
+- **htj2k**: walk SigProp candidates with trailing_zeros
+- **htj2k**: pack VLC codewords through a 64-bit accumulator
+- **htj2k**: pack MagSgn codewords through a 64-bit accumulator
+- **htj2k**: pass unstuffed MagSgn words through without the byte chain
+- **htj2k**: decode MagSgn samples without branching on significance
+- **codestream**: take the plane in place for a full-width inverse DWT
+- **codestream**: range-check encoder input with a min/max reduction
+- **htj2k**: undo the 5/3 lifting in place on contiguous bands
+- **zarr**: narrow htj2k samples through a TrustedLen extend
+- **zarr**: emit nd_lift planes through a TrustedLen collect
+- **zfp**: fill the padded stream with a single extend
+- **codestream**: reuse one code-block buffer across the decode
+- **codestream**: reuse one code-block buffer per band when encoding
+- **codestream**: hoist row slices out of the decoder's block scatter
+- **codestream**: hoist row slices out of the encoder's block gather
+- **htj2k**: peel the 9/7 boundary samples out of the lifting loops
+- **htj2k**: peel the 5/3 boundary samples out of the lifting loops
+- **htj2k**: emit a quad pair's UVLC codewords in one run
+- **htj2k**: emit a quad's MagSgn codewords in one run
+- **htj2k**: hoist the quad row slices out of the cleanup encoder
+- **htj2k**: keep the VLC and MagSgn encoder state in locals
 - **htj2k**: measure and reject algebraic float in the 9/7 DWT
 
   Rust 1.98's `f32::algebraic_add` / `algebraic_mul` let the backend reassociate
@@ -73,40 +112,11 @@ anyone building against the crates.
   is the written evidence and a `transform/dwt97_fwd_2048` benchmark, so the
   experiment is not repeated.
 
-  **For anyone reading or writing data through the Python or TypeScript
-  binding, this means no encoded byte moved** — the lossy paths included, which
-  is worth stating plainly, because a silent lossy-output change is the kind
-  that gets discovered months later:
-
-  - Arrays written by 0.2.4 or earlier decode identically. No codec identifier,
-    configuration default, or on-disk layout changed.
-  - Re-encoding the same array with this release gives you the same bytes.
-    Verified rather than assumed: the 104-case ZFP checksum matrix — **72 of
-    those cases lossy** (`fixed_rate`, `fixed_precision`, `fixed_accuracy`),
-    each pinned by an FNV-1a-64 over its exact stream — reproduces byte for
-    byte; 2000 OpenJPH differential vectors still match the oracle; the interop
-    suite stays bit-exact in both directions against `ojph_compress` /
-    `ojph_expand`; 7 conformance corpus streams decode bit-exactly; `nd_lift`
-    reproduces its committed vectors exactly; and 47 ratio-carrying benchmark
-    records across `htj2k`, `lift_ht`, `nd_delta`, `nd_lift`, `nd_zfp`, and
-    `zfp` reproduce the committed baseline's compression ratios to `f64` bit
-    equality.
-  - The one place a float result could have moved is the irreversible 9/7
-    wavelet. The revert makes that kernel executable-identical to 0.2.4, so
-    even a direct `ndic_htj2k::dwt::forward_97` caller gets the same floats —
-    and no codec reaches it in any case: `ndic-codestream`'s writer accepts
-    only `WaveletKind::Reversible53` and returns `Unsupported` otherwise, which
-    makes `htj2k` and `nd-lift-ht` lossless end to end. Lossy compression here
-    is ZFP's three modes, whose arithmetic belongs to `zfp-rs` and was not
-    touched.
-
-  The one measurable speed change in this release is the DWT row splitter,
-  under ♻️ Refactoring below. Method and numbers for all of the above:
-  [Rust 1.98 Adoption](docs/development/rust-198/index.md).
-
 ### ♻️ Refactoring
 
-- **codestream**: derive marker and packet offsets from the slices themselves
+- **codestream**: share plane depth sizing and the datapath check
+- **zarr**: derive the htj2k chunk depth from leading_zeros
+- **codestream**: derive marker and packet offsets from their slices
 
   The main-header and tile-part marker loops recomputed `pos + 2 + len` in a
   bounds check and again in the cursor advance, with the payload slice built
@@ -117,7 +127,7 @@ anyone building against the crates.
   were added, including for the previously uncovered `Scod` bit 1 `SOP` path.
   See [Ergonomic Sweep](docs/development/rust-198/ergonomic-sweep.md).
 
-- **htj2k**: make the DWT row splitter safe and deny `unsafe_code` workspace-wide
+- **htj2k**: make the DWT row splitter safe and deny unsafe_code
 
   `ndic-htj2k` is the only published crate with an `unsafe` surface, and it is
   now smaller. `dwt::simd::split_three` built three row slices out of one raw
@@ -127,8 +137,10 @@ anyone building against the crates.
   counts, and the byte-exact conformance suites are unchanged.
 
   **It is also faster, which was not the goal.** That splitter sits in the
-  vertical pass of the 5/3 wavelet, which every `htj2k` encode and decode runs,
-  so removing the raw pointer moved the shipped path: `transform/dwt53_fwd_2048`
+  vertical pass of the 5/3 wavelet, which every `htj2k` encode and decode with
+  at least one in-plane level runs — not a plane coded with `xy_levels = 0`,
+  which `codec_series` picks for planes under 256 samples — so removing the raw
+  pointer moved the shipped path: `transform/dwt53_fwd_2048`
   is **10–17 % faster** on its SIMD lanes. `htj2k/plane_encode_1024` — the whole
   plane encode, of which that transform is one component — improved **1.5–3.8 %**
   over the same range of commits, not separately attributed. Plane decode is
@@ -152,8 +164,40 @@ anyone building against the crates.
   `unsafe_op_in_unsafe_fn = "deny"`. Full inventory and the reasoning behind every
   kept block: [Unsafe Audit](docs/development/rust-198/unsafe-audit.md).
 
+### 📚 Documentation
+
+- add the planning record for adopting fidfab
+- warn that fabro validate pushes the current branch
+- drop what still described the nightly run and the baseline gate
+- document the benchmark comparison and the fidfab workflows
+- recolor the logo to the fidfab palette
+- **publishing**: narrow the pin claim, and check the scan by form
+- correct four record claims the final verification pass could not back
+- correct the publishing runbook where the packaging sweep contradicted it
+- write the consumer-facing changelog entry for the 1.98 migration
+- **bench**: record the baseline-refresh decision and its evidence
+- **rust-198**: write the authoritative adoption summary
+- correct the split_three cost to a 10-17 % gain
+- **rust-198**: keep the SIMD lane and convert no further float sites
+- **rust-198**: freeze the 1.98 benchmark and golden-vector baseline
+
+### 📊 Benchmarks
+
+- add scripts/bench-ab.sh, a same-machine comparison with main
+- **htj2k**: add label map, binary mask, and narrow plane lanes
+- refresh the main baseline
+- refresh the main baseline
+- refresh the main baseline
+
+### 🧪 Tests
+
+- **ci**: check the commitizen scan by form rather than by count
+
 ### 📦 Build
 
+- add the fidfab:nd-image-codecs sandbox image
+- keep LLVM's machine outliner off in every build
+- **ci**: pin every documented commitizen command to 4.17.0
 - ship a README with every published crate
 
   `ndic-lift`, `ndic-zfp`, and `ndic-zarr` inherited `homepage` from the
@@ -169,6 +213,19 @@ anyone building against the crates.
   interpreter versions the wheel was not built against. The release workflow
   never produced one (every job builds from a fresh checkout); the hand-publish
   path in [Publishing](docs/development/publishing.md) did.
+
+- raise the minimum supported Rust version from 1.91 to 1.98
+
+### 🤖 Continuous Integration
+
+- hold .fabro/workflows to what the sync generates
+- skip fidfab's planning records in the docs toc and link checks
+- **bench**: gate on main and the pull request measured on one runner
+
+### 🧹 Chores
+
+- adopt the fidfab workflows, with a benchmark stage
+- add fidfab as a subtree at fidfab/
 
 ## v0.2.5 (2026-08-21)
 
