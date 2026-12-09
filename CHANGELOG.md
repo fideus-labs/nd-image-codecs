@@ -1,27 +1,35 @@
-<!-- Hand-written ahead of the generator. CHANGELOG.md is produced by
-     `uvx --from commitizen==4.17.0 cz changelog --incremental` (see .cz.toml), which
-     inserts the next `## vX.Y.Z` section below this point from the Conventional
-     Commits themselves.
-
-     Merge this Unreleased block into that section by hand at release time —
-     do NOT just delete it. Two things the generator does not reproduce, both
-     confirmed by running
-     `uvx --from commitizen==4.17.0 cz changelog --unreleased-version=v0.3.0 --dry-run`
-     on this branch:
-
-     1. Every commit of the Rust 1.98 migration except the MSRV bump itself
-        carries a `MAESTRO: ` subject prefix. `.cz.toml`'s `commit_parser` is
-        applied with `re.match`, so it anchors on the type and none of them
-        parse — each is dropped silently, and the MSRV bump is all of this
-        branch's work that survives into the generated section. Stripping the
-        prefix from those subjects before tagging is the other way out.
-     2. `!` alone does not reach 💥 Breaking Changes here: the MSRV commit is
-        `build!:` and renders under 📦 Build. `change_type_map` can only rename
-        a `change_type` the parser captured, and the parser's breaking
-        alternative (`\w+!`) captures none — so no commit shape reaches that
-        section without a `.cz.toml` change. -->
-
 ## v0.3.0 (2026-12-08)
+
+### 💥 Breaking Changes
+
+- **build**: raise the minimum supported Rust version from 1.91 to 1.98
+
+  The workspace targets the Rust 1.98 standard library, so the MSRV is set by
+  this project rather than tracked from the `zarrs` dependency. This is
+  consumer-visible across all three distributions:
+
+  - **crates.io** — depending on `ndic-core`, `ndic-htj2k`, `ndic-codestream`,
+    `ndic-lift`, `ndic-zfp`, `ndic-zarr`, or `ndic-cli` now requires a 1.98 or
+    newer toolchain; `cargo` will refuse the version rather than fail to build.
+  - **PyPI** and **npm** — the published wheels and the prebuilt WASM bundle are
+    unaffected, since they ship compiled. Building either binding from source
+    requires 1.98.
+
+  `rust-toolchain.toml` pins 1.98.0, so contributors are moved automatically.
+  See [Rust 1.98 Adoption](docs/development/rust-198/index.md) for the whole
+  migration in one page, and
+  [Adoption Notes](docs/development/rust-198/adoption-notes.md) for the
+  phase-by-phase record.
+
+- **codestream**: replace `bitio::HeaderBitReader::new_at` with `new_in`
+
+  `new_at(sub, base)` took a sub-slice and a byte offset the caller had already
+  added `sub`'s own start into. `new_in(parent, sub, base)` takes the two slices
+  and derives that start with `subslice_range`, so the pair can no longer
+  disagree; `terminate()` correspondingly returns the header length measured in
+  `parent` rather than in `sub`. Migration: `new_at(&buf[n..], base + n)` becomes
+  `new_in(&buf, &buf[n..], base)`, and callers drop the matching `n +` from what
+  `terminate()` returns. `HeaderBitReader::new` is unchanged.
 
 ### ✨ Features
 
@@ -30,6 +38,7 @@
 
 ### 🐛 Bug Fixes
 
+- **ci**: put breaking-change footers in the changelog's breaking section
 - **codestream**: refuse tile-parts too long for a 32-bit Psot
 - **codestream**: split resolutions past 2^15 into maximal precincts
 - **py**: write the OME-Zarr lane's arrays with zarr-python
@@ -91,12 +100,64 @@
 - **htj2k**: keep the VLC and MagSgn encoder state in locals
 - **htj2k**: measure and reject algebraic float in the 9/7 DWT
 
+  Rust 1.98's `f32::algebraic_add` / `algebraic_mul` let the backend reassociate
+  and contract float arithmetic. They were applied to the irreversible CDF 9/7
+  lifting kernel, measured, and **reverted**: this workspace builds for the
+  baseline `x86-64` target, which has no FMA to contract into, so both forms
+  compiled to identical instructions and produced bit-identical output over 1 M
+  samples. **No `algebraic_*` call ships anywhere in the workspace.** What lands
+  is the written evidence and a `transform/dwt97_fwd_2048` benchmark, so the
+  experiment is not repeated.
+
 ### ♻️ Refactoring
 
 - **codestream**: share plane depth sizing and the datapath check
 - **zarr**: derive the htj2k chunk depth from leading_zeros
 - **codestream**: derive marker and packet offsets from their slices
+
+  The main-header and tile-part marker loops recomputed `pos + 2 + len` in a
+  bounds check and again in the cursor advance, with the payload slice built
+  between them; the packet-header reader threaded a `SOP` skip through four
+  expressions. Both now take the offset from the slice with `subslice_range`.
+  Byte-identical output and input handling — 65 captured plan, packet-dump, and
+  decoded-image artifacts are unchanged across the conversion, and three tests
+  were added, including for the previously uncovered `Scod` bit 1 `SOP` path.
+  See [Ergonomic Sweep](docs/development/rust-198/ergonomic-sweep.md).
+
 - **htj2k**: make the DWT row splitter safe and deny unsafe_code
+
+  `ndic-htj2k` is the only published crate with an `unsafe` surface, and it is
+  now smaller. `dwt::simd::split_three` built three row slices out of one raw
+  pointer, with disjointness argued in a comment; it uses `split_at_mut` on the
+  destination row instead, and the block is gone. Output is bit-identical — the
+  differential test against the scalar oracle covers 9 geometries × 6 level
+  counts, and the byte-exact conformance suites are unchanged.
+
+  **It is also faster, which was not the goal.** That splitter sits in the
+  vertical pass of the 5/3 wavelet, which every `htj2k` encode and decode runs,
+  so removing the raw pointer moved the shipped path: `transform/dwt53_fwd_2048`
+  is **10–17 % faster** on its SIMD lanes. `htj2k/plane_encode_1024` — the whole
+  plane encode, of which that transform is one component — improved **1.5–3.8 %**
+  over the same range of commits, not separately attributed. Plane decode is
+  unchanged (−0.9 % to 0.0 %, inside the noise), and no other workload moved
+  with a consistent sign. The splitter figure was measured on x86-64/AVX2 by
+  interleaving two binaries built from one tree differing only in that
+  function's body; the code is not target-specific, so aarch64 and the WASM
+  bundle run the same change, unmeasured. Compressed output is identical either
+  way — this is throughput only.
+
+  What remains is the NEON and AVX2 kernel code, which cannot be written without
+  `unsafe` while `core::simd` is unstable. Its `allow(unsafe_code)` moved from
+  the whole file (507 lines) to the two `#[cfg]`-selected kernel modules (81
+  lines for AVX2, 97 for NEON), so exactly one is live per target and **none on
+  either wasm target** —
+  the published WASM bundle is built from `unsafe`-free first-party code. Across
+  the crate that is 10 `unsafe` keywords down to 9, and the one block resting on
+  a hand-written aliasing argument down to none.
+
+  For contributors: `[workspace.lints.rust]` now sets `unsafe_code = "deny"` and
+  `unsafe_op_in_unsafe_fn = "deny"`. Full inventory and the reasoning behind every
+  kept block: [Unsafe Audit](docs/development/rust-198/unsafe-audit.md).
 
 ### 📚 Documentation
 
@@ -133,6 +194,21 @@
 - keep LLVM's machine outliner off in every build
 - **ci**: pin every documented commitizen command to 4.17.0
 - ship a README with every published crate
+
+  `ndic-lift`, `ndic-zfp`, and `ndic-zarr` inherited `homepage` from the
+  workspace but not `readme`, so cargo found no README in their own directories
+  and published none — their crates.io pages have rendered empty since 0.1.0.
+  All seven published crates now inherit both. This is packaging metadata only;
+  no code, no dependency, and no version changed.
+
+- keep `__pycache__` out of the Python wheel
+
+  maturin copies `python-source` verbatim, so a wheel built from a working tree
+  that had run the test suite carried that tree's `__pycache__` — bytecode for
+  interpreter versions the wheel was not built against. The release workflow
+  never produced one (every job builds from a fresh checkout); the hand-publish
+  path in [Publishing](docs/development/publishing.md) did.
+
 - raise the minimum supported Rust version from 1.91 to 1.98
 
 ### 🤖 Continuous Integration
