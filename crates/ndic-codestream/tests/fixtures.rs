@@ -28,7 +28,7 @@ fn tiny_j2c_decodes_and_is_byte_stable() {
     assert_eq!((cs.siz.xsiz, cs.siz.ysiz), (8, 8));
     assert_eq!(cs.cod.decomps, 1);
     assert!(cs.cod.is_ht());
-    assert!(!cs.tlm.is_empty());
+    assert_ne!(cs.tlm, [] as [u32; 0]);
     let spans = cs.packet_index().expect("TLM/PLT index");
     assert_eq!(spans.len(), 2);
 

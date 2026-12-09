@@ -67,8 +67,9 @@ the Phase 02 baseline at `cc0cd12`; the raw output lives in the playbook's
 `[workspace.package] rust-version` moved from `"1.91"` to `"1.98"` on 2026-08-21, one day
 after 1.98.0 shipped. All ten member crates inherit it through
 `rust-version.workspace = true`; there are no per-crate overrides.
-`rust-toolchain.toml` pins `1.98.0`, and CI's `dtolnay/rust-toolchain@stable` jobs honour
-that pin, so contributors are moved automatically and nobody has to know the number.
+`rust-toolchain.toml` pinned `1.98.0` with it, and CI's `dtolnay/rust-toolchain@stable` jobs
+honour that pin, so contributors are moved automatically and nobody has to know the number.
+(The pin has moved to a newer stable release since; the MSRV has not.)
 
 Three things make the single step the right call rather than a reckless one, and they are
 argued in full in the [Adoption Notes](./adoption-notes.md):
@@ -601,7 +602,8 @@ Open at the close of the migration, with what each one needs:
    vectorize it — an operation-sequence change, out of scope for an operators-only phase.
 5. **`rayon` and `wide` are declared in `[workspace.dependencies]` and used by nothing.**
    `AGENTS.md` documents both as if they were load-bearing. Either wire them up or drop
-   them.
+   them. *Closed since: both were dropped when the toolchain pin moved past 1.98, to a
+   cargo that reports unused workspace dependencies.*
 6. **`bench/baselines/main/` is aarch64 under 1.91.** Since no ratio moved, the ratio gate
    is still valid against it; its timings never were comparable to an x86-64 box. Whether
    to refresh it is a separate decision with its own reviewed workflow —

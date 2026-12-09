@@ -134,9 +134,9 @@ fn load_pnm(data: &[u8]) -> anyhow::Result<Image> {
 }
 
 fn save_pnm(image: &Image) -> anyhow::Result<Vec<u8>> {
-    let (magic, ncomp) = match image.comps.len() {
-        1 => ("P5", 1usize),
-        3 => ("P6", 3),
+    let magic = match image.comps.len() {
+        1 => "P5",
+        3 => "P6",
         n => bail!("PNM supports 1 or 3 components, image has {n}"),
     };
     let maxval: u32 = match image.dtype {
@@ -147,8 +147,8 @@ fn save_pnm(image: &Image) -> anyhow::Result<Vec<u8>> {
     let n = image.width * image.height;
     let mut out = format!("{magic}\n{} {}\n{maxval}\n", image.width, image.height).into_bytes();
     for i in 0..n {
-        for c in 0..ncomp {
-            let v = image.comps[c][i];
+        for comp in &image.comps {
+            let v = comp[i];
             if maxval > 255 {
                 out.extend_from_slice(&u16::try_from(v.clamp(0, 65535))?.to_be_bytes());
             } else {
@@ -226,8 +226,8 @@ fn save_png(image: &Image) -> anyhow::Result<Vec<u8>> {
         let ncomp = image.comps.len();
         let mut bytes = Vec::with_capacity(n * ncomp * 2);
         for i in 0..n {
-            for c in 0..ncomp {
-                let v = image.comps[c][i].clamp(0, max);
+            for comp in &image.comps {
+                let v = comp[i].clamp(0, max);
                 if max > 255 {
                     bytes.extend_from_slice(&u16::try_from(v)?.to_be_bytes());
                 } else {
@@ -323,5 +323,117 @@ mod tests {
             let image = load_raw(&bytes, 6, 5, dtype).unwrap();
             assert_eq!(save_raw(&image).unwrap(), bytes[..need], "{dtype:?}");
         }
+    }
+
+    /// Planar components whose samples differ per component, position, and dtype range.
+    fn planes(ncomp: usize, n: usize, max: i32) -> Vec<Vec<i32>> {
+        (0..ncomp)
+            .map(|c| {
+                (0..n)
+                    .map(|i| (i32::try_from(i * 7 + c * 101).unwrap() * 257) % (max + 1))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pnm_interleaves_components_in_order() {
+        let image = Image {
+            comps: vec![vec![1, 2], vec![3, 4], vec![5, 6]],
+            width: 2,
+            height: 1,
+            dtype: SampleType::U8,
+        };
+        let out = save_pnm(&image).unwrap();
+        assert_eq!(out, b"P6\n2 1\n255\n\x01\x03\x05\x02\x04\x06");
+        let back = load_pnm(&out).unwrap();
+        assert_eq!(back.comps, image.comps);
+    }
+
+    #[test]
+    fn pnm_writes_big_endian_u16_and_clamps() {
+        let image = Image {
+            comps: vec![vec![0x1234, -5, 70_000]],
+            width: 3,
+            height: 1,
+            dtype: SampleType::U16,
+        };
+        let out = save_pnm(&image).unwrap();
+        let header = b"P5\n3 1\n65535\n";
+        assert_eq!(&out[..header.len()], header);
+        assert_eq!(&out[header.len()..], [0x12, 0x34, 0, 0, 0xFF, 0xFF]);
+        let image = Image {
+            comps: vec![vec![300, -1]],
+            width: 2,
+            height: 1,
+            dtype: SampleType::U8,
+        };
+        assert_eq!(save_pnm(&image).unwrap(), b"P5\n2 1\n255\n\xFF\x00");
+    }
+
+    #[test]
+    fn pnm_rejects_unsupported_components_and_dtypes() {
+        for ncomp in [0, 2, 4] {
+            let image = Image {
+                comps: vec![vec![0]; ncomp],
+                width: 1,
+                height: 1,
+                dtype: SampleType::U8,
+            };
+            assert!(save_pnm(&image).is_err(), "{ncomp} components");
+        }
+        let image = Image {
+            comps: vec![vec![0]],
+            width: 1,
+            height: 1,
+            dtype: SampleType::I16,
+        };
+        assert!(save_pnm(&image).is_err());
+    }
+
+    #[test]
+    fn png_roundtrips_every_component_count_and_depth() {
+        for (dtype, max) in [(SampleType::U8, 255), (SampleType::U16, 65535)] {
+            for ncomp in 1..=4 {
+                let image = Image {
+                    comps: planes(ncomp, 5 * 3, max),
+                    width: 5,
+                    height: 3,
+                    dtype,
+                };
+                let back = load_png(&save_png(&image).unwrap()).unwrap();
+                assert_eq!((back.width, back.height), (5, 3));
+                assert_eq!(back.dtype, dtype);
+                assert_eq!(back.comps, image.comps, "{dtype:?} x{ncomp}");
+            }
+        }
+    }
+
+    #[test]
+    fn png_clamps_and_rejects_unsupported_input() {
+        let image = Image {
+            comps: vec![vec![-7, 999]],
+            width: 2,
+            height: 1,
+            dtype: SampleType::U8,
+        };
+        let back = load_png(&save_png(&image).unwrap()).unwrap();
+        assert_eq!(back.comps, [vec![0, 255]]);
+        for ncomp in [0, 5] {
+            let image = Image {
+                comps: vec![vec![0]; ncomp],
+                width: 1,
+                height: 1,
+                dtype: SampleType::U8,
+            };
+            assert!(save_png(&image).is_err(), "{ncomp} components");
+        }
+        let image = Image {
+            comps: vec![vec![0]],
+            width: 1,
+            height: 1,
+            dtype: SampleType::I32,
+        };
+        assert!(save_png(&image).is_err());
     }
 }

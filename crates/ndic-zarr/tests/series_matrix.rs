@@ -62,14 +62,8 @@ fn spec_from_case(case: &Value) -> SeriesSpec {
     } else if options.contains_key("add_decorrelate") || options.contains_key("remove_decorrelate")
     {
         spec.decorrelate = Decorrelate::Adjust {
-            add: options
-                .get("add_decorrelate")
-                .map(usize_list)
-                .unwrap_or_default(),
-            remove: options
-                .get("remove_decorrelate")
-                .map(usize_list)
-                .unwrap_or_default(),
+            add: options.get("add_decorrelate").map_or_default(usize_list),
+            remove: options.get("remove_decorrelate").map_or_default(usize_list),
         };
     }
     if let Some(lift) = options.get("lift") {
