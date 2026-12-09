@@ -38,6 +38,7 @@
 
 ### 🐛 Bug Fixes
 
+- **ci**: find a breaking-change footer below other footers
 - **ci**: put breaking-change footers in the changelog's breaking section
 - **codestream**: refuse tile-parts too long for a 32-bit Psot
 - **codestream**: split resolutions past 2^15 into maximal precincts
@@ -134,8 +135,10 @@
   counts, and the byte-exact conformance suites are unchanged.
 
   **It is also faster, which was not the goal.** That splitter sits in the
-  vertical pass of the 5/3 wavelet, which every `htj2k` encode and decode runs,
-  so removing the raw pointer moved the shipped path: `transform/dwt53_fwd_2048`
+  vertical pass of the 5/3 wavelet, which every `htj2k` encode and decode with
+  at least one in-plane level runs — not a plane coded with `xy_levels = 0`,
+  which `codec_series` picks for planes under 256 samples — so removing the raw
+  pointer moved the shipped path: `transform/dwt53_fwd_2048`
   is **10–17 % faster** on its SIMD lanes. `htj2k/plane_encode_1024` — the whole
   plane encode, of which that transform is one component — improved **1.5–3.8 %**
   over the same range of commits, not separately attributed. Plane decode is

@@ -1,0 +1,46 @@
+"""`.cz.toml`'s `commit_parser`, applied the way commitizen 4.17 applies it.
+
+`commitizen.changelog.generate_tree_from_commits` matches the parser against
+`title + "\\n\\n" + body` with `re.MULTILINE`, then against each blank-line
+paragraph of the body with `re.MULTILINE | re.DOTALL`, always with `re.match`.
+A `BREAKING CHANGE:` footer reaches 💥 Breaking Changes only through the second.
+"""
+
+from __future__ import annotations
+
+import pathlib
+import re
+import tomllib
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+PARSER = tomllib.loads((REPO / ".cz.toml").read_text(encoding="utf-8"))["tool"][
+    "commitizen"
+]["customize"]["commit_parser"]
+SUBJECT = re.compile(PARSER, re.MULTILINE)
+PARAGRAPH = re.compile(PARSER, re.MULTILINE | re.DOTALL)
+
+
+def test_footer_alone_is_breaking():
+    m = PARAGRAPH.match("BREAKING CHANGE: use the new API")
+    assert (m["change_type"], m["message"]) == ("BREAKING CHANGE", "use the new API")
+
+
+def test_footer_after_other_footers_is_breaking():
+    for block in ("Refs: #123\nBREAKING CHANGE: use the new API",
+                  "Refs #123\nReviewed-by: Z\nBREAKING CHANGE: use the new API"):
+        m = PARAGRAPH.match(block)
+        assert (m["change_type"], m["message"]) == ("BREAKING CHANGE", "use the new API")
+
+
+def test_prose_paragraph_is_not_an_entry():
+    assert PARAGRAPH.match("The loop recomputed `pos + 2 + len`.\nNote: twice.") is None
+
+
+def test_subject_still_parses_with_a_body():
+    for message, want in (
+        ("refactor(codestream)!: derive offsets\n\nRefs: #1\nBREAKING CHANGE: x",
+         ("refactor", "codestream", "!", "derive offsets")),
+        ("docs: add a page\n\nbody text", ("docs", None, None, "add a page")),
+    ):
+        m = SUBJECT.match(message)
+        assert (m["change_type"], m["scope"], m["breaking"], m["message"]) == want
