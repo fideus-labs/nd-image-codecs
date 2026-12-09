@@ -38,6 +38,7 @@
 
 ### 🐛 Bug Fixes
 
+- **ci**: skip footer lines only on the way to a breaking-change footer
 - **ci**: keep a paragraph's first entry when skipping footer lines
 - **ci**: find a breaking-change footer below other footers
 - **ci**: put breaking-change footers in the changelog's breaking section

@@ -27,7 +27,8 @@ def test_footer_alone_is_breaking():
 
 def test_footer_after_other_footers_is_breaking():
     for block in ("Refs: #123\nBREAKING CHANGE: use the new API",
-                  "Refs #123\nReviewed-by: Z\nBREAKING CHANGE: use the new API"):
+                  "Refs #123\nReviewed-by: Z\nBREAKING CHANGE: use the new API",
+                  "Refs: #123\n see tracking issue\nBREAKING CHANGE: use the new API"):
         m = PARAGRAPH.match(block)
         assert (m["change_type"], m["message"]) == ("BREAKING CHANGE", "use the new API")
 
@@ -40,6 +41,15 @@ def test_a_leading_type_line_is_kept():
 
 def test_prose_paragraph_is_not_an_entry():
     assert PARAGRAPH.match("The loop recomputed `pos + 2 + len`.\nNote: twice.") is None
+    # Footer lines are skipped only on the way to a breaking footer.
+    assert PARAGRAPH.match("Note: see below.\nfix: internal workaround") is None
+
+
+def test_breaking_description_runs_to_the_paragraph_end():
+    # Deliberate, as in commitizen's own parser: commits.md says to end the
+    # paragraph after the description rather than cut it at a footer-shaped line.
+    m = PARAGRAPH.match("BREAKING CHANGE: use new API\nReviewed-by: Alice")
+    assert m["message"] == "use new API\nReviewed-by: Alice"
 
 
 def test_subject_still_parses_with_a_body():
