@@ -14,7 +14,9 @@ filesystem-discovered, so the two can disagree in either direction — and
 
 Measured against mystmd 1.10.1, both directions; neither is a build failure.
 This script is what makes them one. It asserts the toc and `docs/**/*.md`
-describe exactly the same set of pages, each listed once.
+describe exactly the same set of pages, each listed once. `docs/plans/` and
+`docs/roadmap/` are left out: they hold the planning records of fidfab workflow
+runs, which are not pages (see `RECORD_DIRS`).
 
 Usage: python3 scripts/ci/check-docs-toc.py
 Requires: python3 only (standard library).
@@ -33,6 +35,13 @@ MYST = DOCS / "myst.yml"
 # Directories under `docs/` that hold build output or dependencies rather than
 # source pages, and so are never expected in the toc.
 IGNORED_DIRS = frozenset({"_build", "node_modules"})
+
+# Top-level directories under `docs/` that hold the records of fidfab workflow
+# runs (`task_plan.md`, `findings.md`, `progress.md`; a roadmap's work items)
+# rather than site pages: no frontmatter, no toc entry, not built. Matched as
+# the first path component only, so a `roadmap/` inside a real section is still
+# held to the toc. `check-docs-links.py` skips the same two.
+RECORD_DIRS = frozenset({"plans", "roadmap"})
 
 # `- file: architecture/zfp.md`, at any nesting depth, with an optional inline
 # `# comment`. mystmd also accepts `url:` and `title:`-only branch nodes; only
@@ -90,6 +99,7 @@ def pages_on_disk() -> set[str]:
         str(path.relative_to(DOCS).as_posix())
         for path in DOCS.rglob("*.md")
         if not IGNORED_DIRS.intersection(path.relative_to(DOCS).parts)
+        and path.relative_to(DOCS).parts[0] not in RECORD_DIRS
     }
 
 

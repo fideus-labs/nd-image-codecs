@@ -190,6 +190,10 @@ def collect_urls(docs: pathlib.Path) -> dict[str, list[tuple[pathlib.Path, int]]
     for md in sorted(docs.rglob("*.md")):
         if "_build" in md.parts or "node_modules" in md.parts:
             continue
+        # The records of fidfab workflow runs are not pages (`RECORD_DIRS` in
+        # check-docs-toc.py): a source a finished plan cited may be gone.
+        if md.relative_to(docs).parts[0] in ("plans", "roadmap"):
+            continue
         in_fence, marker = False, None
         for lineno, line in enumerate(md.read_text(encoding="utf-8").splitlines(), start=1):
             fence = FENCE.match(line)

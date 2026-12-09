@@ -110,21 +110,17 @@ crate = "zfp-sys"
 version = "1.0"             # tracks the reference C library
 enabled = false              # not wired up yet
 
-# CI contexts: which (workload-tier × config) combinations run when.
+# Contexts: which (workload-tier × config) combinations run when.
+# The pull request gate is scripts/bench-ab.sh: the merge base with main and the pull
+# request, measured in turn on one runner. It reads no stored baseline, so time gates too.
 [contexts.pr-gate]
 tiers = ["micro", "meso"]
-configs = ["blosc-zstd", "nd-delta-zstd", "nd-delta-lz4", "nd-lift-delta-zstd", "nd-lift-53-zstd", "simd-53-ht", "simd-53-lift-z2"]
+configs = "all"
 fail_on_regression = true
-baseline = "main"
-# Cross-machine timing is not comparable to the committed baseline's σ
-# envelope, so the PR gate fails only on the deterministic ratio gate.
-gate = "ratio"
+baseline = "merge-base"
+gate = "both"
 
-[contexts.nightly]
-tiers = ["micro", "meso", "macro"]
-configs = ["blosc-zstd", "nd-delta-zstd", "nd-delta-lz4", "nd-lift-delta-zstd", "nd-lift-53-zstd", "scalar-53-ht", "simd-53-ht", "simd-97-ht", "simd-53-lift-z2", "zfp-rate8", "zfp-reversible"]
-ref_lanes = true
-
+# The macro tier (the fetched Tier 3 volumes) runs by hand: bench/py/run_macro.py.
 [contexts.on-demand]
 tiers = ["micro", "meso", "macro"]
 configs = "all"

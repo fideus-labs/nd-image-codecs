@@ -14,7 +14,8 @@ Open the page that matches the task in front of you.
 | Document | What it covers |
 | --- | --- |
 | [Development Commands](./commands.md) | Everyday commands: build and check, test, lint and format, benchmarks, bindings, CLI smoke tests, release, and building the documentation site |
-| [Benchmarking](./benchmarking.md) | Running and adding benchmarks — record layout, named baselines, and the PR regression gate |
+| [Benchmarking](./benchmarking.md) | Running and adding benchmarks — record layout, the same-machine comparison of a change with `main`, and the regression gate |
+| [Agentic Development with fidfab](./fidfab.md) | Running the fidfab Fabro workflows here — the sandbox image, the four workflows and their benchmark stage, and updating the fidfab subtree |
 | [Test Data](./test-data.md) | Test data and the conformance corpus: what is vendored, what is downloaded, and where it is cached |
 | [Publishing](./publishing.md) | Cutting a release: the `vX.Y.Z` tag that publishes to crates.io, PyPI, and npm, where the version lives, the changelog, and what to do when a release fails partway |
 | [Trusted Publishing](./trusted-publishing.md) | The one-time registry setup behind that workflow — the `release` environment and ten OpenID Connect publisher registrations, so no API token is stored anywhere |

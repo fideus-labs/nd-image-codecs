@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://github.com/fideus-labs/nd-image-codecs/actions/workflows/ci.yml"><img src="https://github.com/fideus-labs/nd-image-codecs/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
-  <a href="https://github.com/fideus-labs/nd-image-codecs/actions/workflows/bench-pr-gate.yml"><img src="https://github.com/fideus-labs/nd-image-codecs/actions/workflows/bench-pr-gate.yml/badge.svg" alt="Bench" /></a>
+  <a href="https://github.com/fideus-labs/nd-image-codecs/actions/workflows/bench.yml"><img src="https://github.com/fideus-labs/nd-image-codecs/actions/workflows/bench.yml/badge.svg" alt="Bench" /></a>
   <a href="https://nd-image-codecs.readthedocs.io/en/latest/"><img src="https://readthedocs.org/projects/nd-image-codecs/badge/?version=latest" alt="Documentation" /></a>
   <a href="LICENSE.txt"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
 </p>
@@ -145,7 +145,10 @@ nd-image-codecs/
 ├── bench/             # benchmark driver, baselines, viewer, docs
 ├── docs/              # architecture/, development/, usage/
 ├── scripts/           # CI and development helper scripts
-└── .github/workflows/ # ci.yml, bench-pr-gate.yml
+├── fidfab/            # fidfab (git subtree): Fabro workflows for agentic development
+├── .fabro/            # those workflows as this repository runs them (generated)
+├── docker/            # the sandbox image the workflows run in
+└── .github/workflows/ # ci.yml, bench.yml, release.yml
 ```
 
 ### Commands
@@ -157,7 +160,7 @@ nd-image-codecs/
 | `cargo fmt --all` | Format |
 | `cargo run -p ndic-cli -- series --chunks 1,1,32,256,256` | Run the `ndic` CLI from source |
 | `cargo run -p ndic-bench-cli -- run` | Run the benchmark suite |
-| `cargo run -p ndic-bench-cli -- run --baseline main --fail-on-regression` | PR regression gate, locally |
+| `scripts/bench-ab.sh` | Benchmark `main`, then this checkout, on this machine, and compare (the pull request gate, locally) |
 
 See [docs/development/commands.md](docs/development/commands.md) for the full list.
 

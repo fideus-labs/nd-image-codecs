@@ -9,10 +9,9 @@ measurement. Records land in the same tree and schema as every other lane, so
 ``ndic-bench compare`` gates them identically.
 
 The volumes are fetched, not committed, so this runner **skips cleanly** when
-the cache is empty: the nightly workflow fetches first, and a developer runs
-``scripts/fetch-bench-data.sh`` once. Selecting a volume explicitly with
-``--volume`` turns a missing cache into an error instead, so a workflow that
-means to measure cannot silently measure nothing.
+the cache is empty: run ``scripts/fetch-bench-data.sh`` once to fill it.
+Selecting a volume explicitly with ``--volume`` turns a missing cache into an
+error instead, so a run that means to measure cannot silently measure nothing.
 
 Usage: run_macro.py [--volume SLUG] [--samples N] [--warmup N] [--out DIR]
 """
