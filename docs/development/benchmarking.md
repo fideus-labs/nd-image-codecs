@@ -32,7 +32,8 @@ it and `main` in turn on one machine. Full design:
   which CI contexts, per-config sample counts, fixture sizes.
 - **`scripts/bench-ab.sh`** — the comparison with `main`: both sides built and
   measured in alternating rounds on this machine, then handed to `ndic-bench compare`
-  (see [Comparing a change with `main`](#comparing-a-change-with-main)).
+  (see [Comparing a change with `main`](#comparing-a-change-with-main)). Its markdown
+  output is the pull request comment ([The report](#the-report)).
 - **`bench/baselines/<name>/`** — a committed reference snapshot (e.g. `main/`) with a
   `manifest.json` recording machine, toolchain, and git hash. It gates nothing.
 - **`bench/viewer/`** — a static-site viewer for record JSON (compare runs, plot
@@ -128,10 +129,13 @@ gate measures its own base, every time:
 scripts/bench-ab.sh                    # the merge base with origin/main, against this checkout
 scripts/bench-ab.sh --filter htj2k/    # only the Rust workloads matching a substring
 scripts/bench-ab.sh --force            # also when no benchmarked path changed
+scripts/bench-ab.sh --format markdown  # the report as the pull request shows it
 ```
 
 It needs `zarr>=3.1`, `numpy` and `numcodecs` importable by `python3` for the Python
-lanes (skipped with `--filter`), and installs nothing into that environment.
+lanes (skipped with `--filter`), and installs nothing into that environment. A filter
+that matches only workloads the checkout adds has nothing to gate, and says so; one that
+matches none of the checkout's workloads is a run that broke.
 
 What it does:
 
@@ -149,10 +153,13 @@ What it does:
 5. For each benchmark, hands `ndic-bench compare --gate both --fail-on-regression` the
    pair of records from the round in which the checkout did best against the base.
 
-So **a row regresses only when it was slower in every round**, and the times a row shows
-are those of its best round: its change is the least the checkout lost, or the most it
-gained. Exit codes are `ndic-bench`'s: `0` clean or nothing to compare, `1` a regression,
-anything else a run that broke.
+So **a row regresses on time only when it was slower in every round**, and the times a
+row shows are those of its best round: its change is the least the checkout lost, or the
+most it gained. Its compression ratio is the same in every round and gates on its own,
+whatever the time ([The regression gate](#the-regression-gate)). Exit codes are
+`ndic-bench`'s: `0` clean or nothing to compare, `1` a regression, anything else a run
+that broke. A run that broke with `1` (a lane that crashed, say) exits `2`, so that `1`
+always means a regression.
 
 (why-rounds)=
 ### Why rounds
@@ -187,6 +194,110 @@ catches consistent slowdowns of about 15 % and up, and says nothing false about 
 - **In a Fabro workflow run**: the benchmark stage runs it in the sandbox before the
   reviews, and hands a regression to an agent ([fidfab](./fidfab.md)).
 - **By hand**, before quoting any speed-up or slowdown.
+
+(the-report)=
+### The report
+
+By default the script prints a table with a row for every benchmark, a benchmark being
+one workload under one config. That is the output to read before quoting a number, and
+`--format csv` or `json` gives a program the same rows.
+
+A pull request is shown something shorter (`--format markdown`), because a hundred rows
+that all say `ok` bury the one that does not. From the top:
+
+- **The verdict**, as a heading: no regression, or how many benchmarks regressed. A
+  comparison in which the gate checked no benchmark (all of them new, or none with what
+  it compares) says `nothing gated` instead, since nothing has passed either. When the
+  run broke before it had a report (a base that was not fetched, a side that did not
+  build, a lane that crashed, a comparison that failed), the script prints a heading that
+  says so (`could not run`) and the error is in the log. Otherwise the comment would come out empty, and keep
+  whatever report the last push wrote.
+- **A chart of the change in median time**, faster at the top.
+- **A table of the rows that did not pass**, with the columns of the full table. It is
+  absent when everything passed. As in the full table, the change reads `new` when the
+  base has no record of the benchmark, and `n/a` when its base median is zero.
+- **A summary of what passed**: how many, the median, quartiles and range of their time
+  changes (and how many of them have a base time to compare, when not all of them do),
+  how many compressed sizes per input byte got smaller or larger and by how
+  much, and how many benchmarks the gate did not check: those with nothing it compares (a
+  benchmark without a compression ratio under `--gate ratio`) and those that are new. The
+  size per input byte is the compression ratio `bytes_out / bytes_in`, so larger is worse.
+- The script's own line: the two commits, the number of rounds, and how a benchmark's
+  round is chosen.
+
+Nothing is lost by it: with `--format markdown` the script also writes the table with
+every row to stderr, which is the log of the `Bench` job on a pull request and
+`.fidfab/reviews/benchmark.log` in a Fabro run. That is where to look for which
+benchmarks make up a bar of the chart. On GitHub Actions the script's own line links that
+run, and in a Fabro run it names that file.
+
+The chart, for the time changes of one real run of 131 benchmarks with one regression
+put in by hand:
+
+```text
+Change in median time, 131 benchmarks: faster at the top, slower at the bottom
+▒ no gated regression   █ did not pass
+
+  -46.6 % │▒ nd_lift/decode_tczyx_corr_16mib [nd-lift-53-zstd]
+  -13.5 % │▒ nd_lift/encode_tczyx_corr_16mib [nd-lift-53-zstd]
+   -8.5 % │▒ nd_delta/decode_tczyx_16mib [blosc-zstd]
+   -7.2 % │▒ lift/inverse_zyx_32x64x64 [nd-lift-53-zstd]
+          :
+-7 … -6 % │▒▒▒▒ 4
+-6 … -5 % │
+-5 … -4 % │▒▒▒ 3
+-4 … -3 % │▒▒▒▒▒▒ 6
+-3 … -2 % │▒▒▒▒▒▒▒▒▒▒▒▒ 12
+-2 … -1 % │▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ 42
+-1 …  0 % │▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ 32
+ 0 … +1 % │▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ 21
++1 … +2 % │▒▒ 2
++2 … +3 % │
++3 … +4 % │
++4 … +5 % │▒ 1
+          :
+   +5.3 % │▒ lift_ht/thumbnail_bytes_zyx_32x64x64 [simd-53-lift-z2]
+   +5.6 % │▒ transform/dwt53_fwd_2048 [simd-53-lift-z2]
+   +6.0 % │▒ transform/dwt53_fwd_2048 [zfp-reversible]
+  +24.0 % │█ htj2k/plane_encode_1024 [simd-53-ht]
+```
+
+How to read it:
+
+- **The bars are a histogram.** Each line is a range of change and the number of
+  benchmarks in it. Bins are 1 % wide and widen (2, 5, 10 %, …) until at most twelve
+  cover the range; one edge is always zero, so no bin mixes faster with slower. Up to
+  forty benchmarks in the fullest bin a cell is one benchmark; beyond that the longest
+  bar is forty cells and the others are in proportion, rounded up.
+- **`█` did not pass, `▒` has no gated regression.** A row that did not pass is drawn
+  solid wherever its time lies, a ratio regression too; the table says why it failed. A
+  row the gate did not check (no compression ratio under `--gate ratio`) is drawn `▒`
+  too: the summary counts it as not gated, not as passed. A bar that holds both
+  ends with how many did not pass (`2, 1 did not pass`), since a scaled bar rounds its
+  cells.
+- **A line with a name is an outlier**: a benchmark whose change lies more than three
+  interquartile ranges outside the quartiles of all the changes (Tukey's outer fences),
+  and more than five percentage points outside them, half the time gate's threshold.
+  Without that floor, a pack that barely moved would have its fences close in on it: where
+  most changes are identical, as quantized sub-microsecond timings are, a change of one
+  timer tick would be named. Outliers are taken off the histogram's axis and given their
+  exact change, since one row at -46.6 % would otherwise set the scale and flatten the
+  other 130 into two bins. No bar counts an outlier, not even the outermost bin when its
+  range takes in the outlier's change: the fence need not fall on a bin's edge, so a
+  named -6.8 % can sit just above a bar `-7 … -6 %` that counts only the -6.2 % beside it.
+  At most five are named on a side, the most extreme; a longer tail is one more line with
+  the range and the count of the rest. An outlier is a place to look, not a verdict:
+  the row above at -46.6 % is the one that
+  [runs at one of two speeds](#why-rounds).
+- **The centre sits below zero on identical code.** Each benchmark is shown in its best
+  round of five, so the changes lean faster, and the noisier the machine the further. On
+  pull requests that changed no codec, two reports from GitHub runners had their medians
+  at -1.1 % and -2.3 %; three runs of the `htj2k/` workloads in a Fabro sandbox, also on
+  unchanged codecs, had theirs at -6.7 %, -10.6 % and -2.1 %. A histogram that moved as
+  a whole is not a speed-up: measure one by hand, on a quiet machine, before quoting it.
+
+It is text, not an image, so that it reads the same in the comment, in a terminal and in
+the review file a Fabro stage hands to an agent.
 
 ## Tiers
 
@@ -238,7 +349,13 @@ The report's status column honors the selected gate: a threshold exceeded on
 an **ungated** kind renders as `ok (time n/a: ungated)` plus a trailing note,
 rather than `TIME-REGRESSED`, so a ratio-only comparison against records
 from another machine (`compare bench/baselines/main --gate ratio`) cannot be
-misread as a real slowdown. The JSON encoding keeps the raw per-kind booleans.
+misread as a real slowdown. In the markdown report such a row counts among those
+that passed, and the note still follows. The markdown report carries the note under any
+gate that does not hold time, even when no threshold was crossed, because its chart and
+summary show the time changes all the same. A row with nothing the active gate compares,
+such as one without a compression ratio under `--gate ratio`, counts as neither passed
+nor regressed: the summary calls it not gated. The JSON encoding keeps the raw per-kind
+booleans.
 
 ## Adding a benchmark
 
@@ -264,5 +381,6 @@ Guidelines:
 - Any PR touching a hot path (block coder, transforms, packet assembly) must include or
   update a benchmark; reviewers hold the line.
 - **A newly registered benchmark is ungated in the pull request that adds it.** The base
-  has no record of it, so `compare` renders it `new` with status `ok`. From the next pull
-  request on the base has it too, and it is compared like any other row.
+  has no record of it, so `compare` renders it `new` with status `ok`, and the pull
+  request's report counts it as new. From the next pull request on the base has it too,
+  and it is compared like any other row.

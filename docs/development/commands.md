@@ -45,6 +45,7 @@ All commands run from the repository root.
 | `cargo run -p ndic-bench-cli --release -- run --filter htj2k --config simd-53-ht` | Subset run |
 | `scripts/bench-ab.sh` | `main`, then this checkout, benchmarked in turn on this machine and compared: the pull request gate, locally |
 | `scripts/bench-ab.sh --filter htj2k/` | The same for the Rust workloads matching a substring, in seconds |
+| `scripts/bench-ab.sh --format markdown` | The same as the pull request comment shows it: a chart of the changes, the rows that did not pass, a summary of the rest |
 | `cargo run -p ndic-bench-cli --release -- compare <base records> <candidate records>` | Diff any two record trees |
 | `cargo run -p ndic-bench-cli --release -- compare bench/baselines/main --gate ratio` | Diff the latest run against the committed reference snapshot (ratios only: its timings are another machine's) |
 

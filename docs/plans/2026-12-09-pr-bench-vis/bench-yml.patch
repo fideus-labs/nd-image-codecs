@@ -1,0 +1,66 @@
+diff --git a/.github/workflows/bench.yml b/.github/workflows/bench.yml
+index 03d6367..4248ce7 100644
+--- a/.github/workflows/bench.yml
++++ b/.github/workflows/bench.yml
+@@ -91,8 +91,42 @@ jobs:
+           BASE_REF: ${{ github.base_ref }}
+         run: scripts/bench-ab.sh "origin/$BASE_REF" --format markdown | tee bench-report.md
+ 
++      # The script says so when it breaks, but not when it is cancelled (a
++      # cancelled run, the timeout above): the runner signals this step's
++      # shell alone, and the script is killed with the job, its report
++      # unwritten. Nor can it when a step before it failed. The comment would
++      # then keep the last push's report, `no regression` as like as not.
++      - name: Say so when the run left no report
++        if: always()
++        run: |
++          [[ -s bench-report.md ]] || printf '%s\n\n%s\n' \
++            '### Benchmarks: ⚠️ could not run' \
++            "The job ended before the run had a report: it was cancelled, it timed out, or a step before it failed. Its error is in the log of [the run that wrote this]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)." \
++            > bench-report.md
++
++      # Nothing cancels the run of an older push when a newer one arrives, and
++      # the comment is one comment, so the run that posts last wins: an older
++      # run that ends later, or a cancelled one with the notice above, would
++      # put its report over the newer run's. Only a run of the pull request's
++      # current head posts. When the head cannot be read, the run posts, as
++      # it did before this check.
++      - name: Is this run's commit still the head of the pull request?
++        id: head
++        if: always()
++        env:
++          GH_TOKEN: ${{ github.token }}
++          PR: ${{ github.event.pull_request.number }}
++          RUN_HEAD: ${{ github.event.pull_request.head.sha }}
++        run: |
++          if ! head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha); then
++            echo "::warning::Could not read the head of the pull request; posting the report."
++          elif [[ "$head" != "$RUN_HEAD" ]]; then
++            echo "The pull request is at $head, not $RUN_HEAD: the report is left to its run."
++            echo "stale=true" >> "$GITHUB_OUTPUT"
++          fi
++
+       - name: Sticky PR comment with the report
+-        if: always()
++        if: always() && steps.head.outputs.stale != 'true'
+         uses: marocchino/sticky-pull-request-comment@v2
+         with:
+           header: bench-report
+diff --git a/docs/development/benchmarking.md b/docs/development/benchmarking.md
+index 4020126..d4e4581 100644
+--- a/docs/development/benchmarking.md
++++ b/docs/development/benchmarking.md
+@@ -211,7 +211,12 @@ that all say `ok` bury the one that does not. From the top:
+   run broke before it had a report (a base that was not fetched, a side that did not
+   build, a lane that crashed, a comparison that failed), the script prints a heading that
+   says so (`could not run`) and the error is in the log. Otherwise the comment would come out empty, and keep
+-  whatever report the last push wrote.
++  whatever report the last push wrote. A run that is cancelled or times out cannot say
++  so itself, since the runner signals the step's shell and not the script; the `Bench`
++  job then writes the same heading in its place, as it does when a step before the
++  script failed. A run whose commit is no longer the head of the pull request posts
++  nothing: runs of successive pushes overlap, and the last to post would win, so an
++  older run could put its report, or that heading, over the newer run's.
+ - **A chart of the change in median time**, faster at the top.
+ - **A table of the rows that did not pass**, with the columns of the full table. It is
+   absent when everything passed. As in the full table, the change reads `new` when the

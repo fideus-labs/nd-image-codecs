@@ -5,10 +5,21 @@ Response file: `.fidfab/reviews/benchmark-response.md`
 
 The review file is the report of `scripts/bench-ab.sh`: the merge base with the base
 branch and this branch, benchmarked in this sandbox in five alternating rounds, a fresh
-process per side per round. Each row shows the round in which the branch did best against
-the base. Every row whose status says `REGRESSED` is a finding, with that status as its
-severity. Rows that say `ok`, and rows whose change is `new` (a benchmark the base does
-not have), are not.
+process per side per round. Its table lists the rows that did not pass and no others,
+each in the round in which the branch did best against the base. Every row of that table
+is a finding, with its status as the severity. Nothing else in the report is one:
+
+- The chart shows how the median time changed of every benchmark the base also has (a new
+  one has no change to draw). A benchmark it names is an outlier, far from the rest in
+  either direction. It is a finding only when it is drawn `█`, and then it is in the table
+  too. An outlier drawn `▒` has no gated regression.
+- The paragraph under the table sums up what passed. A benchmark it counts as new is one
+  the base does not have, so nothing gates it.
+
+Every row, passed or not, is in `.fidfab/reviews/benchmark.log`, should you need the
+figures of one the report does not list.
+
+How to answer a row of the table:
 
 - `RATIO-REGRESSED` is deterministic: the branch compresses that fixture at least 2 % worse.
   Measuring again changes nothing; find the cause in the diff.
