@@ -153,7 +153,6 @@ match Codestream::parse(b"not a codestream").and_then(|cs| cs.decode()) {
 | Crate | Feature | Effect |
 | --- | --- | --- |
 | all | `std` (default) | Disable for `no_std` (WASM core builds) |
-| `ndic-htj2k`, `ndic-lift` | `parallel` (default) | `rayon` across code-blocks; off for wasm32 |
 | `ndic-lift`, `ndic-zfp` | `serde` | Codec configuration types (`NdLiftConfig`, `NdZfpConfig`) |
 | `ndic-zarr` | `zarrs` | The Zarr v3 codec registration ([Zarr & OME-Zarr](./zarr.md)) |
 | `ndic-zarr` | `wasm` | The `wasm-bindgen` chunk cores for the TypeScript package |
