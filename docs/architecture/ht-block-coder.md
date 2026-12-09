@@ -57,13 +57,11 @@ selected at runtime by CPU detection (`ojph_arch.cpp`). nd-image-codecs mirrors 
 
 - One **scalar reference implementation** first — the conformance oracle, `no_std`-clean,
   used by proptest round-trip suites and differential tests.
-- **SIMD lanes** in sibling modules gated by `target_arch`/`target_feature`, selected at
-  runtime via `is_x86_feature_detected!` / `is_aarch64_feature_detected!`; WASM builds
-  use `simd128` (enabled workspace-wide in `.cargo/config.toml`). NEON is a first-class
-  lane here — in OpenJPH it is still a placeholder.
-- **`rayon` across code-blocks**: each 64×64 block is independent by construction, so
-  encode/decode parallelism is embarrassing; OpenJPH is single-threaded by design and
-  leaves this on the table.
+- **SIMD lanes** for the block coder are not built yet: the encoder and decoder in
+  `crates/ndic-htj2k/src/block/` are the scalar implementation alone, with no per-ISA
+  dispatch. The AVX2 and NEON kernels `ndic-htj2k` does have serve the stage before block
+  coding, the reversible 5/3 wavelet; [In-plane wavelet transform](./wavelet-transform.md)
+  says how they are selected.
 - Bit-plane count per block bounds: HT supports up to **38 bit-planes** conceptually but
   typical microscopy / volume targets are ≤ 16-bit integers plus wavelet gain; `MAGB` in the `CAP` marker
   carries the bound (see [codestream syntax](./codestream.md)).

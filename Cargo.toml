@@ -20,7 +20,6 @@ rust-version = "1.98"
 license = "MIT"
 authors = ["Fideus Labs LLC"]
 repository = "https://github.com/fideus-labs/nd-image-codecs"
-homepage = "https://github.com/fideus-labs/nd-image-codecs"
 readme = "README.md"
 
 [workspace.dependencies]
@@ -49,10 +48,8 @@ clap = { version = "4", features = ["derive"] }
 png = "0.17"          # ndic CLI PNG input/output
 ureq = "3"            # ndic CLI HTTP Range fetch (index/thumbnail on URLs)
 
-# --- Parallelism / SIMD ----------------------------------------------
-rayon = "1"
+# --- Byte casting ----------------------------------------------------
 bytemuck = { version = "1", features = ["derive"] }
-wide = "0.7"          # portable SIMD helper for scalar-fallback lanes
 
 # --- ZFP core ---------------------------------------------------------
 # Pure-Rust ZFP (LDeakin/zfp-rs): bit-for-bit identical streams to the
@@ -69,11 +66,6 @@ inventory = "0.3"     # link-time codec + benchmark registration
 # --- Bindings --------------------------------------------------------
 pyo3 = { version = "0.24", features = ["abi3-py311"] }
 wasm-bindgen = "0.2"
-js-sys = "0.3"
-
-# --- Logging ---------------------------------------------------------
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # --- Dev / test ------------------------------------------------------
 criterion = { version = "0.5", features = ["html_reports"] }
