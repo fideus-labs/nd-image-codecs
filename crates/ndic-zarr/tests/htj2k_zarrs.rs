@@ -6,7 +6,9 @@
 #![cfg(feature = "zarrs")]
 
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use zarrs::array::codec::api::{
@@ -14,7 +16,12 @@ use zarrs::array::codec::api::{
 };
 use zarrs::array::{Array, ArrayBuilder, DataType, Element, ElementOwned, FillValue, data_type};
 use zarrs::metadata::v3::MetadataV3;
+use zarrs::storage::byte_range::ByteRangeIterator;
+use zarrs::storage::storage_adapter::usage_log::UsageLogStorageAdapter;
 use zarrs::storage::store::MemoryStore;
+use zarrs::storage::{
+    MaybeBytesIterator, ReadableStorageTraits, StorageError, StoreKey, WritableStorageTraits,
+};
 
 use ndic_codestream::range::RangeIndex;
 use ndic_codestream::reader::Codestream;
@@ -44,7 +51,17 @@ fn named_data_type(dtype_name: &str) -> (DataType, usize) {
 /// The nd-lift-ht flagship pipeline over a `(z, c, y, x)` array: transpose to
 /// `(c, z, y, x)`, lift along z, `htj2k` planes. `kind: "none"` drops the
 /// lift (bare `transpose → htj2k`).
-fn build_array(store: Arc<MemoryStore>, dtype_name: &str, kind: &str) -> Array<MemoryStore> {
+fn build_array<S: ?Sized>(store: Arc<S>, dtype_name: &str, kind: &str) -> Array<S> {
+    build_array_with_chunk_z(store, dtype_name, kind, 4)
+}
+
+/// [`build_array`] with chunks of `chunk_z` planes along z.
+fn build_array_with_chunk_z<S: ?Sized>(
+    store: Arc<S>,
+    dtype_name: &str,
+    kind: &str,
+    chunk_z: u64,
+) -> Array<S> {
     let (data_type, size) = named_data_type(dtype_name);
     let mut codecs =
         vec![json!({ "name": "transpose", "configuration": { "order": [1, 0, 2, 3] } })];
@@ -72,7 +89,7 @@ fn build_array(store: Arc<MemoryStore>, dtype_name: &str, kind: &str) -> Array<M
     }
     ArrayBuilder::new(
         vec![8, 2, 8, 8],
-        vec![4, 1, 8, 8],
+        vec![chunk_z, 1, 8, 8],
         data_type,
         FillValue::new(vec![0u8; size]),
     )
@@ -186,6 +203,171 @@ fn sub_chunk_reads_work_through_the_series() {
             assert_eq!(got, expected, "{kind}: sub-chunk read of {ranges:?}");
         }
     }
+}
+
+/// A store holding the `int32` array of [`build_array`] with no lift. Its chunk 0, z 0..4 of
+/// channel 0 at [`CHUNK_0`], holds −1 in its first plane and −40000 in its last: `uint16` holds
+/// neither, and the first plane alone spans only `[-1, 0]`.
+fn store_with_a_refused_chunk() -> Arc<MemoryStore> {
+    let store = Arc::new(MemoryStore::new());
+    let written = build_array(store.clone(), "int32", "none");
+    let mut data = vec![0_i32; 8 * 2 * 8 * 8];
+    data[0] = -1;
+    data[((3 * 2) * 8 + 7) * 8 + 7] = -40_000;
+    written
+        .store_array_subset(&written.subset_all(), &data)
+        .expect("store");
+    store
+}
+
+const CHUNK_0: &str = "lift_ht/c/0/0/0/0";
+
+/// The window of chunk 0's first plane that holds the −1.
+fn first_plane_window() -> [Range<u64>; 4] {
+    [0..1, 0..1, 0..2, 0..2]
+}
+
+/// The refusal of reading `ranges` of `store` as `uint16`.
+fn uint16_refusal<S: ReadableStorageTraits + ?Sized + 'static>(
+    store: Arc<S>,
+    ranges: &[Range<u64>; 4],
+) -> String {
+    build_array(store, "uint16", "none")
+        .retrieve_array_subset::<Vec<u16>>(ranges)
+        .expect_err("uint16 cannot hold the chunk")
+        .to_string()
+}
+
+/// The number of byte ranges of each store call in a usage `log`, checking that every call is a
+/// ranged read of chunk 0 and none reads the whole object.
+fn ranges_per_call(log: &Mutex<Vec<u8>>) -> Vec<usize> {
+    let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    let prefix = format!("get_partial_many({CHUNK_0}, [");
+    log.lines()
+        .map(|call| {
+            assert!(call.starts_with(&prefix) && !call.contains("[..]"), "{log}");
+            call.matches("..").count()
+        })
+        .collect()
+}
+
+/// A sub-chunk read refused for its data type names a type that holds the whole chunk, as a
+/// whole-chunk read does: the window alone would name one that the rest of the chunk leaves. It
+/// fetches the chunk's other planes in one request to do so, each through its own byte range.
+#[test]
+fn a_refused_sub_chunk_read_names_a_data_type_for_the_whole_chunk() {
+    let store = store_with_a_refused_chunk();
+    let whole = uint16_refusal(store.clone(), &[0..4, 0..1, 0..8, 0..8]);
+    assert!(
+        whole.contains("samples span [-40000, 0], which int32 holds but uint16 does not"),
+        "{whole}"
+    );
+
+    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let logged = UsageLogStorageAdapter::new(store, log.clone(), String::new);
+    assert_eq!(
+        uint16_refusal(Arc::new(logged), &first_plane_window()),
+        whole
+    );
+    // The header (its fixed part, then the index), the window's plane, then the chunk's three
+    // other planes, in one request: the window's plane is decoded whole already.
+    assert_eq!(ranges_per_call(&log), [1, 1, 1, 3]);
+}
+
+/// A refused sub-chunk read of a one-plane chunk reads nothing more. The plane it refused is
+/// decoded whole, so the type it names holds the samples outside the window too.
+#[test]
+fn a_refused_sub_chunk_read_of_a_one_plane_chunk_reads_no_further() {
+    let store = Arc::new(MemoryStore::new());
+    let written = build_array_with_chunk_z(store.clone(), "int32", "none", 1);
+    let mut data = vec![0_i32; 8 * 2 * 8 * 8];
+    data[0] = -1;
+    // z 0, channel 0, as the −1: the same plane, outside the window.
+    data[7 * 8 + 7] = -40_000;
+    written
+        .store_array_subset(&written.subset_all(), &data)
+        .expect("store");
+
+    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let logged = UsageLogStorageAdapter::new(store, log.clone(), String::new);
+    let refusal = build_array_with_chunk_z(Arc::new(logged), "uint16", "none", 1)
+        .retrieve_array_subset::<Vec<u16>>(&first_plane_window())
+        .expect_err("uint16 cannot hold the chunk")
+        .to_string();
+    assert!(
+        refusal.contains("samples span [-40000, 0], which int32 holds but uint16 does not"),
+        "{refusal}"
+    );
+    // The header (its fixed part, then the index) and the window's plane, and nothing else.
+    assert_eq!(ranges_per_call(&log), [1, 1, 1]);
+}
+
+/// A refused sub-chunk read whose chunk has a plane that does not decode reports that plane's
+/// decode error, as a whole-chunk read does: the chunk is malformed, and no data type fixes it.
+#[test]
+fn a_refused_sub_chunk_read_reports_a_plane_that_does_not_decode() {
+    let store = store_with_a_refused_chunk();
+    let key = StoreKey::new(CHUNK_0).unwrap();
+    let mut chunk = store.get(&key).unwrap().expect("chunk 0").to_vec();
+    // The index still locates plane 1, so the window's plane is read and refused before it.
+    let (header, planes) = ndic_zarr::htj2k::plane_ranges(&chunk).unwrap();
+    let (offset, len) = planes[1];
+    chunk[offset..offset + len].fill(0);
+    let corrupt = ndic_zarr::htj2k::decode_plane(&header, &chunk[offset..offset + len])
+        .unwrap_err()
+        .to_string();
+    store.set(&key, chunk.into()).unwrap();
+
+    let refusal = uint16_refusal(store, &first_plane_window());
+    assert!(refusal.contains(&corrupt), "{refusal}");
+    assert!(!refusal.contains("data_type"), "{refusal}");
+}
+
+/// A store whose keys are gone after `reads` partial reads, as if a writer deleted the chunk
+/// while it was being read.
+struct VanishingStore {
+    inner: Arc<MemoryStore>,
+    reads: AtomicUsize,
+}
+
+impl ReadableStorageTraits for VanishingStore {
+    fn get_partial_many<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+    ) -> Result<MaybeBytesIterator<'a>, StorageError> {
+        let left = self
+            .reads
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
+        if left.is_err() {
+            return Ok(None);
+        }
+        self.inner.get_partial_many(key, byte_ranges)
+    }
+
+    fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+        self.inner.size_key(key)
+    }
+
+    fn supports_get_partial(&self) -> bool {
+        true
+    }
+}
+
+/// A chunk deleted after the window's plane was refused, before the chunk's planes are fetched,
+/// gives an error that says so rather than a span over no planes.
+#[test]
+fn a_refused_sub_chunk_read_of_a_chunk_deleted_meanwhile_says_so() {
+    // The header (two reads) and the window's plane are read; the chunk is gone after them.
+    let store = VanishingStore {
+        inner: store_with_a_refused_chunk(),
+        reads: AtomicUsize::new(3),
+    };
+    let refusal = uint16_refusal(Arc::new(store), &first_plane_window());
+    assert!(
+        refusal.contains("htj2k chunk removed while it was read"),
+        "{refusal}"
+    );
 }
 
 #[test]

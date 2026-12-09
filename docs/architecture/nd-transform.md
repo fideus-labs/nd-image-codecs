@@ -101,6 +101,24 @@ supported integer dtype.
   than survive it compose a checksum codec (Zarr v3's `crc32c`) below
   `nd_lift`; the codec's own narrowing check catches only the corruption that
   leaves the array data type's range.
+- **The narrowing check is against the declared data type.** After the inverse
+  transform the values are narrowed from the plane to the array's data type. A
+  chunk whose values leave that type's range is refused, and the error states
+  the range they span and the smallest data type that holds it, is no narrower
+  than the declared type, and is signed if the declared type is. That type
+  reads the same plane, and following one refusal never leads to another that
+  names the declared type back. Every data type of at most 32 bits shares the
+  `i32` plane, so among them the declared type selects the narrowing target and
+  nothing else. The refusal therefore has two causes: corruption, and a data
+  type too narrow for what the chunk stores. The second is what a
+  reduced-resolution level derived from an unsigned array meets, because
+  `htj2k` codes signed coefficient planes under `nd_lift` and a reduced
+  resolution of a signed plane is not clamped; see
+  [derived resolution levels](../usage/zarr.md#derived-resolution-levels). An
+  `htj2k`-only array meets the same refusal from `htj2k`'s own narrowing check
+  when its data type is signed, with the same wording and the same remedy. Of
+  an unsigned type it does not: the codestream reader clamps an unsigned
+  component to its declared depth, as JPEG 2000 decoders do.
 - The lossy `lift97` path documents its Q-format per lifting step; overflow
   behavior is checked by proptest with extreme-value inputs.
 

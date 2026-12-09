@@ -339,7 +339,17 @@ def inverse(
     dtype: np.dtype,
     version: str = "0.1",
 ) -> np.ndarray:
-    """Inverse-transform a coefficient plane back to ``dtype`` samples."""
+    """Inverse-transform a coefficient plane back to ``dtype`` samples.
+
+    Raises ``OverflowError`` when the samples do not fit ``dtype``, naming the
+    range they span and the smallest data type that holds it, is no narrower
+    than ``dtype``, and is signed if ``dtype`` is; that type reads the same
+    plane. Every data type of at most 32 bits reads the same ``int32`` plane,
+    so among them ``dtype`` selects only this narrowing target. A level whose
+    values leave its declared type (a reduced-resolution level derived from an
+    unsigned array, whose 5/3 low-pass values fall below zero) therefore
+    decodes once the array declares a type that holds them.
+    """
     validate_config(transforms, coeffs.ndim, version)
     dtype = np.dtype(dtype)
     if coeffs.dtype != plane_dtype(dtype):
@@ -351,9 +361,37 @@ def inverse(
     for t in reversed(transforms):
         out = _apply_axis(out, t, fwd=False)
     info = np.iinfo(dtype)
-    if out.size and (out.min() < info.min or out.max() > info.max):
-        raise OverflowError(
-            "nd_lift decode: coefficients do not narrow back to the array data type "
-            "(corrupt or mismatched chunk)"
-        )
+    if out.size:
+        lo, hi = int(out.min()), int(out.max())
+        if lo < info.min or hi > info.max:
+            # The same text as the Rust codec's refusal (`ndic-zarr`, `lift.rs`). The data
+            # type comes first among the causes because it is the likely one: a level
+            # derived from the reduced resolutions of an htj2k chunk holds 5/3 low-pass
+            # values, which fall below zero where the samples approach it.
+            holding = _holding_dtype(lo, hi, dtype)
+            raise OverflowError(
+                f"nd_lift decode: coefficients span [{lo}, {hi}], which "
+                f"{holding} holds but {dtype.name} does not; the array's "
+                "data_type is too narrow for this chunk, or the chunk is corrupt"
+            )
     return np.ascontiguousarray(out.astype(dtype))
+
+
+def _holding_dtype(lo: int, hi: int, declared: np.dtype) -> str:
+    """The data type to declare instead of ``declared`` for values in ``[lo, hi]``.
+
+    The smallest integer type that holds the span, is at least as wide as
+    ``declared``, and is signed when ``declared`` is or ``lo`` is negative. The
+    span's own smallest type can be narrower than ``declared`` or of the other
+    sign, and another chunk can then need ``declared`` back, so two refusals
+    would name each other. The same rule as the Rust codec's ``holding_dtype``
+    (``ndic-zarr``, ``lift.rs``).
+    """
+    if lo < 0 or declared.kind == "i":
+        # Two's complement reaches one further down than up, hence ``-lo - 1``.
+        # The sign takes one more bit.
+        need, kind = max(hi, -lo - 1).bit_length() + 1, "int"
+    else:
+        need, kind = hi.bit_length(), "uint"
+    need = max(need, declared.itemsize * 8)
+    return f"{kind}{next((bits for bits in (8, 16, 32) if need <= bits), 64)}"

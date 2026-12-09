@@ -203,7 +203,8 @@ fn coefficients_that_do_not_narrow_error_cleanly() {
         .decode(bytes, &shape, &dtype, &fill, &options)
         .expect_err("out-of-range coefficients must refuse to narrow");
     assert!(
-        err.to_string().contains("does not narrow back to u16"),
+        err.to_string()
+            .contains("coefficients span [1, 70000], which uint32 holds but uint16 does not"),
         "unexpected error: {err}"
     );
 }
