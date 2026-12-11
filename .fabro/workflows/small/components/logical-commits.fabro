@@ -7,9 +7,11 @@
 // green runs the rewrite only when the steward loop ended on its last status check
 // finding the pull request green and quiet (fidfab-pr-status records its label as
 // context.pr_status). The steward also stops on "no-pr" and when a reply preview is
-// incomplete; Fabro has then pushed the drafted commits nobody approved, and a
-// rewrite would fold them into the reviewed commits. A missing key (imported
-// without the steward) takes the fallback edge too: the history is left as it is.
+// incomplete. The drafted commits nobody approved are then held back, off the
+// branch (fidfab-pr-commits); those of a draft stage that did not hold them Fabro
+// has pushed, and a rewrite would fold them into the reviewed commits. A missing
+// key (imported without the steward) takes the fallback edge too: the history is
+// left as it is.
 //
 // rewrite runs with fidelity="truncate" for the same reason the steward's agents
 // do: the output of earlier stages, which includes review comment text, must not
