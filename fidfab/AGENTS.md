@@ -42,13 +42,36 @@ a Docker sandbox image and tests. Keep the following in mind.
   the node that takes it off (`unmark`). Nothing reads the label, so each of the two has an
   `outcome=failed` edge to where it leads anyway.
 - `tests/test-pipeline-order.sh` must pass after any change to a workflow graph or to a prompt
-  that addresses a review (`validate-workflows.sh` runs it too). `small`, `medium` and `verify`
+  that addresses a review or answers a review thread, `pr-steward.fabro`, a `fidfab-pr-*`
+  helper, `quote.jq` or `checks.jq` (`validate-workflows.sh` runs it too).
+  `small`, `medium` and `verify`
   run coverage, the ponytail review (`simplify.fabro`), the Codex review, the Claude review, the
   CodeRabbit review, the security review, the personal-data audit, commit and PR, the steward and
   the history rewrite, in that order; the Codex, Claude and CodeRabbit reviews are one stage of
   the workflow graph, the review loop (`review-loop.fabro`);
   the prompt that addresses a review names the response record of every review before it, and
-  those of the loop include `partials/earlier-passes.md`.
+  those of the loop include `partials/earlier-passes.md`. The steward answers review threads
+  after every review, so the two texts that show it a thread (`partials/steward-replies.md`
+  and the branch of `pr-steward.md` without the gate) name, in the same words, the records of
+  all of them by the pattern of their names, `.fidfab/reviews/*-response.md`, the folders
+  `.fidfab/reviews-<n>/`, and by their own names the two records of a decision the pattern
+  does not take, the personal-data decision (`personal-data-decision.md`) and the coverage
+  check's `coverage.md` (behaviour left untested on purpose, and why), and tell it to read them
+  and, for a thread that repeats a finding one of them decided, to name the review and its
+  decision in the reply and decide again on the code as it is now.
+  The record of a new review takes a name that ends in `-response.md`. The test checks
+  this only for names with `response` in them; it does not see a record named without the word.
+  The gated steward reads these records without a person screening them, so nothing written
+  from the pull request or by the steward takes such a name or goes into
+  `.fidfab/reviews-<n>/`: the test fails when the steward's prompts or a partial they include,
+  `partials/workspace.md` as well (outside that paragraph), `pr-steward.fabro`, the
+  `fidfab-pr-*` helpers or their jq name one of them. Of the prompts `pr-steward.fabro` names,
+  only `pr-steward.md` carries that paragraph; the others include `partials/steward-replies.md`.
+  A rebase overwrites an ignored file without a word, so the steward's merge-conflict step
+  checks the fetched base branch, and the branch's commits a rebase would replay, for
+  `.fidfab/` before it rebases onto it, and when it finds a file there leaves the conflict to
+  a person and says so on the pull request (`gh pr comment`); its CI step brings the base in
+  only that way.
 - `tests/test-review-loop.sh` must pass after any change to `review-loop.fabro`,
   `fidfab-review-loop`, `codex-review.fabro`, `coderabbit-review.fabro` or
   `scripts/sync-components.sh` (`validate-workflows.sh` runs it too). The loop reviews again
@@ -98,8 +121,44 @@ a Docker sandbox image and tests. Keep the following in mind.
 - `tests/test-codex-model.sh` must pass after any change to `fidfab-codex-acp` or
   `docker/config/codex-config.toml`.
 - `tests/test-pr-steward.sh` must pass after any change to `fidfab-pr-status`,
-  `fidfab-pr-reply`, `fidfab-pr-wait`, `fidfab-pr-label`, `quote.jq`, `checks.jq`, the mark,
-  wait or backoff node of `pr-steward.fabro` or a workflow graph's `stall_timeout`.
+  `fidfab-pr-reply`, `fidfab-pr-commits`, `fidfab-pr-wait`, `fidfab-pr-label`, `quote.jq`,
+  `checks.jq`, the mark, wait, backoff or publish node of `pr-steward.fabro`, `pr-steward.md`,
+  `pr-steward-revise.md`, `partials/steward-replies.md` or a workflow graph's `stall_timeout`.
+  Only `fidfab-pr-reply` resolves a review thread or replies to
+  one, from the checkout's top level wherever it is started, in one order: push, resolve, reply. It
+  stops at the first step that fails and names it, so no thread is resolved for a fix GitHub does
+  not have, or answered and left open by a failed resolution. A reply it could not post, and does
+  not find in the thread when it reads it again, takes back the resolution it made (not one the
+  thread had before it ran, which it does not resolve again either), so the thread is listed again;
+  a resolution that fails is read again too, and goes on to the reply when it took (GitHub resolved,
+  gh got no answer) unless that read finds comments not ours since the listing, when it is taken
+  back and the reply held back, else is taken back when no read goes through. A thread that already has that
+  reply of ours among the comments after the listed last one (GitHub took it, gh got no answer) does
+  not get it a second time, and is not resolved over newer comments after it; nor is a thread with
+  another comment since then, not ours, answered or resolved, or any where the listing does not say
+  when its last comment was published: the next listing shows it. A reply that does not resolve
+  its thread reopens it first where it is resolved (a run whose taking back failed, whose fix a
+  rebase then dropped), and is not posted where that fails. Both helpers order and compare
+  comments by `publishedAt`: a comment of a pending review keeps the time it was drafted as its
+  `createdAt`, though nobody else sees it before the review is submitted (GitHub, 2026-12-10).
+  The gated steward's replies reach it through the `publish` node; the ungated one
+  (`steward_gate=false`) commits its fixes and runs it itself, so `pr-steward.md` names no GraphQL
+  mutation. The ungated steward, which rewrites its unpushed commits, brings the hashes its
+  replies name up to date and names no commit it dropped; the gated one names no hash at all.
+  The gated steward's draft and revise
+  agents end their stage by taking their commits off the branch (`fidfab-pr-commits hold`, the
+  last command that partial gives them), and `fidfab-pr-reply` puts them back and pushes once a
+  person approved, to the branch on `origin` by name (no push remote redirects it, and an
+  `origin` that pushes to other URLs than its fetch URL is refused before anything is put back
+  or sent), and resolves and posts only once a fetch shows origin has them; a push origin
+  refuses holds them again (the ungated steward's commits, never held, stay on the branch).
+  A checkpoint is told by its `fabro(<run>): …` subject with that run's `Fabro-Run:`
+  trailer, and by one date for author and committer: the history rewrite keeps the trailer alone
+  on its commits, and a cherry-pick, amend or rebase of a checkpoint keeps subject, trailer and
+  author date, with a committer date of its own. What
+  `fidfab-pr-reply --preview` says of a commit (held, or already on the branch) it reads from
+  the bundle and from `.fidfab/reviews/pr-head`, and whether GitHub has it from a fetch, never
+  from `@{u}`.
 - `tests/test-review-wrappers.sh` must pass after any change to `fidfab-codex-acp`,
   `fidfab-coderabbit`, `fidfab-walls`, `preflight.fabro` or the credential step of `fidfab-bootstrap`.
 - `tests/test-fork-state.sh` must pass after any change to `fidfab-state`, to a helper that
@@ -173,9 +232,14 @@ a Docker sandbox image and tests. Keep the following in mind.
   three versions in a row). The count is over the whole run: a success of the node in between
   does not reset it, so a retry that worked twice still leaves the third failure fatal. The
   signature is the node, the failure class and the message with digits replaced by `<n>`
-  (probe runs on 2026-12-02, Fabro 0.423). A failure the graph expects is routed, not failed: a
+  (probe runs on 2026-12-02, Fabro 0.423). A script node's message is its exit status and its
+  stderr: a refusal worded the same each time counts, one with a fresh commit hash does not,
+  and `retry_policy="linear"` does not run a script that failed by its exit status again
+  (probe runs on 2026-12-10, Fabro 0.423). A failure the graph expects is routed, not failed: a
   succeeded routing node adds nothing to the count, which is why `coderabbit-review.fabro`'s
-  `check`, `recheck` and `run` and `preflight.fabro`'s `verdict` exit 0 and print a label. An
+  `check`, `recheck` and `run`, `preflight.fabro`'s `verdict` and `pr-steward.fabro`'s
+  `publish` (for the refusals its preview explains, `fidfab-pr-reply`'s exit status 3) exit 0
+  and print a label. An
   agent node cannot route its own failure, so a fallback inside a loop must stop calling the
   tool that failed: `codex-review.fabro` routes on `context.walls_codex`, which
   `fidfab-walls down codex` sets,
@@ -271,11 +335,26 @@ a Docker sandbox image and tests. Keep the following in mind.
   all of it.
 - Fabro commits a checkpoint after every node (`fabro(<run id>): <node> (<status>)`, empty
   when the node changed nothing) and pushes `fabro/run/<id>` each time, without updating
-  `origin/<branch>` in the sandbox: `git fetch` before comparing with the remote. No node
+  `origin/<branch>` in the sandbox: `git fetch` before comparing with the remote. A push that
+  fails mid-run only warns, and a later checkpoint pushes it again (docs.fabro.sh,
+  execution/checkpoints, 2026-12-10): the next stage starts ahead of GitHub by a checkpoint,
+  which `fidfab-pr-commits hold` leaves on the branch, holding only the commits above it. No node
   attribute turns this off (`[run.run_branch] push` is run-wide), so a stage that rewrites
   history must force-push it, and the nodes after it still add their checkpoints. Each
   `workflow.toml` takes those off again with a blocking `run_complete` hook
   (`fidfab-history-tree trim`).
+- Nothing runs between an agent node and its checkpoint (the hooks come after the push), and
+  the checkpoint takes what the node committed and what it left in the work tree. Work that a
+  person is to approve before it is on the pull request must be out of git when the node
+  ends: the agent itself runs `fidfab-pr-commits hold` as its last command, which bundles the
+  commits `origin/<branch>` lacks after a fetch into `.fidfab/` and resets the branch to it
+  (where the fetch fails, those above the newest checkpoint: the checkpoint's push may get
+  through; the restore of such a hold fetches first, and puts nothing back until GitHub's
+  branch is in HEAD, since an approval whose push answer was lost may have published them) (issue #52: the steward's drafted commits were on the pull request, and CI ran on them,
+  before its approve gate, and the preview called them unpushed by the stale `@{u}`). An
+  agent can skip a command, so the gate after it says what the branch holds all the same. A
+  new command for an agent gets a helper of its own name: an older image's
+  `fidfab-pr-reply` posts and pushes for any argument but `--preview`.
 - The run branch is the pull request's branch, so the checkpoint of a script node moves the
   PR's head, and starts CI again, before the next node starts (`hooks.rs` of Fabro 0.423
   pushes with the commit). A node that reads the PR then finds no checks yet, and often

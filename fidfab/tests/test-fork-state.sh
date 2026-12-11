@@ -85,6 +85,27 @@ grep -qF 'HEAD is on fabro/run/01FORK, the history rewrite was recorded on fabro
 grep -qx 'FIDFAB_BASE_BRANCH=main' .fidfab/run.env 2>/dev/null || fail "fidfab-pr-label did not restore run.env"
 [[ -z "$(git status --porcelain)" ]] || fail "fidfab-pr-label left changes for git in the fork: $(git status --porcelain)"
 
+# The steward's drafted commits, held off the branch in .fidfab/ until a human approves them
+# (fidfab-pr-commits), go to a fork with it: in one that starts between the draft and the
+# approval, the restore puts them on the fork's own branch. fidfab-pr-reply publishes nothing
+# there, since the fork's branch is not the pull request's (tests/test-pr-steward.sh).
+cd "$tmp/run"
+git checkout -q -B fabro/run/01RUN
+echo '.fidfab/' >> .git/info/exclude   # as fidfab-bootstrap does: the hold refuses a work tree with changes
+echo fix > fix.txt && git add fix.txt && git commit -q -m "Address a thread"
+fidfab-pr-commits hold >/dev/null 2>&1 || fail "the hold of a drafted commit failed"
+[[ ! -e fix.txt && "$(git rev-parse HEAD)" == "$recorded" ]] || fail "the hold left the drafted commit on the branch"
+checkpoint 01RUN draft
+drafted="$(git rev-parse HEAD)"
+fidfab-state save
+git push -q origin HEAD:fabro/run/01RUN
+cd "$tmp/fork" && git fetch -q origin
+fresh 01FORK "$drafted"
+fidfab-pr-commits restore >/dev/null 2>&1 || fail "a fork could not put the held commits back"
+[[ "$(cat fix.txt 2>/dev/null)" == fix && "$(git log -1 --format=%s)" == "Address a thread" ]] || fail "the held commits did not reach the fork"
+[[ "$(git rev-parse HEAD^)" == "$drafted" && -z "$(git status --porcelain)" ]] || fail "the held commits are not on the fork's checkpoint, or left changes for git"
+grep -qx 'FIDFAB_BASE_BRANCH=main' .fidfab/run.env 2>/dev/null || fail "fidfab-pr-commits did not restore run.env"
+
 # The fork's stages run no hook: their checkpoints (a gate's, a script's) have no note, and an agent
 # may have committed and written to .fidfab/ meanwhile. The next helper restores the note before
 # them, and keeps what the stages wrote.
@@ -103,6 +124,10 @@ fidfab-state restore 2>/dev/null && fail "restore took a note older than a faile
 [[ ! -e .fidfab ]] || fail "a failed save let an older note through"
 mkdir .fidfab && echo x > .fidfab/y
 [[ -z "$(git status --porcelain)" ]] || fail ".fidfab/ is not out of git when nothing was restored"
+# Nor does the steward's restore take a state it could not get back for one without held commits.
+fresh 01FORK HEAD
+out="$(fidfab-pr-commits restore 2>&1)" && fail "fidfab-pr-commits restore succeeded without the fork's state"
+[[ "$out" == *"could not be restored"* ]] || fail "fidfab-pr-commits restore did not say the state is missing: $out"
 
 # A new run from the branch of a run that left notes takes nothing from it.
 fresh 01NEW "$noted"
@@ -138,4 +163,17 @@ git update-ref -d refs/notes/fidfab/01RUN
 fresh 01FORK "$noted"
 fidfab-state restore 2>/dev/null || fail "restore of the second note failed"
 [[ ! -e planted ]] || fail "a note wrote outside .fidfab/"
+
+# Where origin pushes to other URLs than it fetches from, the save keeps the note, which holds the
+# steward's held commits, in the sandbox: fidfab-pr-reply would not push those commits there either.
+cd "$tmp/run"
+git init -q --bare "$tmp/mirror.git"
+for cfg in "remote.origin.pushurl $tmp/mirror.git" "url.$tmp/mirror.git.pushInsteadOf $tmp/origin.git"; do
+  git config $cfg
+  checkpoint 01RUN "elsewhere"
+  fidfab-state save 2>/dev/null
+  git notes --ref=refs/notes/fidfab/01RUN show HEAD >/dev/null 2>&1 || fail "the save did not note the checkpoint ($cfg)"
+  [[ -z "$(git -C "$tmp/mirror.git" for-each-ref)" ]] || fail "the save pushed the note to another URL ($cfg)"
+  git config --unset "${cfg%% *}"
+done
 echo "test-fork-state: ok"

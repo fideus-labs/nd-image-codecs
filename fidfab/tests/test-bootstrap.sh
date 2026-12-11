@@ -44,6 +44,22 @@ check "a hostile run branch name is not executed" task 'chunk-cache fabro/run/x|
 check "an explicit slug wins"                    threads                        "chunk-cache $run"                threads
 check "an explicit slug is recorded verbatim"    "my plan"                      "chunk-cache $run"                "my plan"
 
+# .fidfab/ holds the run's own records, which the steward reads as this run's decisions, and the
+# exclusion bootstrap writes does not reach a tracked file: a branch that tracks one fails the
+# run before anything is recorded. An untracked .fidfab/ (a fork's restored records) stays.
+bootstrap_in() { ( cd "$1" && env -i PATH="$PATH" HOME="$HOME" FIDFAB_CACHE="$tmp/cache" "$bootstrap" ) >"$tmp/log" 2>&1; }
+git init -q -b main "$tmp/tracked" && ( cd "$tmp/tracked" && mkdir -p .fidfab/reviews \
+  && echo old > .fidfab/reviews/security-review-response.md && git add -f .fidfab && git commit -q -m old )
+if ! bootstrap_in "$tmp/tracked" && [[ ! -e "$tmp/tracked/.fidfab/run.env" ]] \
+  && grep -qF 'tracks 1 file(s) in .fidfab/' "$tmp/log" && grep -qF '.fidfab/reviews/security-review-response.md' "$tmp/log"; then
+  echo "ok   a branch that tracks files in .fidfab/ fails"
+else echo "FAIL a branch that tracks files in .fidfab/ is not refused"; cat "$tmp/log"; fail=1; fi
+git init -q -b main "$tmp/restored" && ( cd "$tmp/restored" && git commit -q --allow-empty -m init \
+  && mkdir -p .fidfab/reviews && echo kept > .fidfab/reviews/codex-review-response.md )
+if bootstrap_in "$tmp/restored" && [[ -f "$tmp/restored/.fidfab/run.env" && "$(cat "$tmp/restored/.fidfab/reviews/codex-review-response.md")" == kept ]]; then
+  echo "ok   an untracked .fidfab/ (a fork's restored records) is kept"
+else echo "FAIL an untracked .fidfab/ is not kept"; cat "$tmp/log"; fail=1; fi
+
 # Without origin/<base> no merge base is recorded, rather than HEAD: a review then compares with the
 # base branch (fidfab-coderabbit) instead of starting at HEAD and seeing only uncommitted changes.
 got="$(cd "$tmp/repo1" && . .fidfab/run.env && printf '%s' "${FIDFAB_MERGE_BASE-unset}")"

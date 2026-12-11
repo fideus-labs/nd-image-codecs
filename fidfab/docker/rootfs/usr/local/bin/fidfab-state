@@ -22,9 +22,17 @@ case "${1:-}" in
     ref="refs/notes/fidfab/$run"
     # A failed push is made good by the next stage's, which carries every note of the run.
     blob="$(tar czf - .fidfab | git hash-object -w --stdin)" &&
-      git -c user.name=fidfab -c user.email=fidfab@fideus.io notes --ref="$ref" add -f -C "$blob" HEAD &&
+      git -c user.name=fidfab -c user.email=fidfab@fideus.io notes --ref="$ref" add -f -C "$blob" HEAD ||
+      { echo "fidfab-state: .fidfab/ not saved with $(git rev-parse --short HEAD); a fork from it starts without" >&2; exit 0; }
+    # .fidfab/ holds the steward's held commits, which go nowhere but the branch's origin before a
+    # human approves them: where origin pushes to other URLs than it fetches from (pushurl,
+    # pushInsteadOf), the note stays here, as fidfab-pr-reply refuses to push the commits there.
+    if [[ "$(git remote get-url --push --all origin 2>&1)" != "$(git remote get-url origin 2>&1)" ]]; then
+      echo "fidfab-state: origin pushes to other URLs than it fetches from: .fidfab/ is not saved to origin with $(git rev-parse --short HEAD); a fork from it starts without" >&2
+    else
       git push -q origin "$ref" ||
-      echo "fidfab-state: .fidfab/ not saved with $(git rev-parse --short HEAD); a fork from it starts without" >&2
+        echo "fidfab-state: .fidfab/ not saved with $(git rev-parse --short HEAD); a fork from it starts without" >&2
+    fi
     exit 0 ;;
   restore)
     # Only in a run's sandbox, on fabro/run/<id>. The note of the closest checkpoint at or before HEAD:
