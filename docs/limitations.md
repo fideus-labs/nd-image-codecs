@@ -45,6 +45,41 @@
   between the steward's start and the end of the history rewrite, also when a `fabro fork`
   of that run, a new run on a branch of its own, gets to the end, and when the stage that
   removes it fails ([The steward-in-progress label](workflows.md#the-steward-in-progress-label)).
+- The steward's hold of its drafted commits (`fidfab-pr-commits`) has not run in a live run
+  yet: it is tested against local repositories that stand in for GitHub. It is a command the
+  draft and revise agents run as their last step, so the work of a stage that skips it, fails
+  before it or changes the checkout after it is pushed with Fabro's checkpoint all the same,
+  with the held commits a revise stage had put back when it failed;
+  the reply preview, which a failed draft or revise leads to, lists that work as already on
+  the branch. The held commits travel in the
+  run's git notes on origin, which anyone who can read the repository can read and GitHub's push
+  protection does not scan, from the end of the stage that drafted them, approved or not, until
+  the notes are deleted
+  ([Review comments are untrusted](workflows.md#review-comments-are-untrusted)).
+- The ungated steward (`steward_gate=false`) has not posted through `fidfab-pr-reply` in a live run
+  yet. Probe runs (Fabro 0.423, the `local` environment, a stand-in ACP agent) showed the prompt
+  each setting of the gate renders, and the helper is tested against a stubbed `gh`. In three
+  rehearsals outside Fabro (2026-12-10: Claude opus, that prompt, a scratch repository, a stand-in
+  `gh` that logs its calls) the agent committed, posted through the helper and only then rebased a
+  conflicting branch; resolved and answered nothing when the remote rejected the push; and posted a
+  reply unresolved, saying so, when resolving kept failing (a rule the prompt now keeps for a
+  resolution GitHub refuses, or one that failed in an earlier round too, other than by a server or
+  network error or a timeout). Not seen: the stage in a run, and any of it against GitHub, included
+  the helper's reads of a thread (before a reply and after one that failed), whether GitHub hands
+  back a reply's text as it was posted (the helper ignores line ends and white space around it), and
+  its `unresolveReviewThread` after a reply that failed or after a failed resolution it could not
+  read the thread after. A reply that fails twice, where taking back its thread's resolution failed
+  as well or the thread was resolved before, leaves the thread resolved without its reply: no later
+  round lists it, and only the steward's log and summary name it. The other way round, a reply
+  GitHub took although gh got no answer, where three reads of the thread 10 s apart fail and taking
+  its resolution back works, leaves the thread open and ending with our reply. The retry resolves it
+  if it can read and resolve the thread; if it cannot, the steward takes the reply out for a later
+  round, which lists the thread as `(last reply is ours)` and leaves it: the pull request stays
+  `pending` until its reviewer resolves the thread, and the helper's messages on the retry (neither
+  resolved nor replied to, its reply not posted) speak of that run only. A comment made in the
+  seconds between the helper's read of a thread and its resolution or reply is not seen: the
+  thread is resolved, or answered, over it. So is one published after the listing in the second
+  its last comment was, since GitHub gives whole seconds.
 - `fabro run` ignores `[run.environment] id` in `workflow.toml` and uses the server's `default`
   environment unless `--environment fidfab` is passed (Fabro 0.396); an unknown id is not an
   error either. `fabro inspect <run>` shows the resolved image under `run.environment.image`.
