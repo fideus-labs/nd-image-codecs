@@ -172,6 +172,20 @@ if [[ "$PLAN_SLUG" == task ]]; then
   esac
 fi
 
+# .fidfab/ holds this run's own records, which the steward reads as the run's decisions
+# (.fidfab/reviews/*-response.md). The exclusion below keeps the run's files out of git but
+# not a file the branch already tracks: such a file would stand among the run's records, and
+# the checkpoints would commit the run's own over it. A fork's restored .fidfab/ is untracked.
+# Checked at the start; the steward checks the base branch, and the commits a rebase would
+# replay, before it rebases onto it (pr-steward.md), since a rebase would overwrite an ignored
+# record with such a file the base gained later, or with one a commit of the branch tracked
+# before `git rm --cached` took it off again, and then delete it (docs/workflows.md).
+tracked="$(git ls-files -- .fidfab)"
+if [[ -n "$tracked" ]]; then
+  log "error: the branch tracks $(wc -l <<< "$tracked") file(s) in .fidfab/, where a run keeps its own records (first: ${tracked%%$'\n'*}); remove them from the branch (git rm -r --cached .fidfab) and start the run again"
+  exit 1
+fi
+
 mkdir -p .fidfab
 # Every helper sources this file: %q keeps branch names and the slug inert there.
 cat > .fidfab/run.env <<EOF
