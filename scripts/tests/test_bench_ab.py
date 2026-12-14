@@ -10,7 +10,7 @@ script and run on its own here, on synthetic rounds or against a stub
 
 Run with:
 
-    uvx --with pytest --from pytest pytest scripts/tests -q
+    uvx --with pytest --with pyyaml --from pytest pytest scripts/tests -q
 """
 
 from __future__ import annotations

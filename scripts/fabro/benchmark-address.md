@@ -10,9 +10,9 @@ each in the round in which the branch did best against the base. Every row of th
 is a finding, with its status as the severity. Nothing else in the report is one:
 
 - The chart shows how the median time changed of every benchmark the base also has (a new
-  one has no change to draw). A benchmark it names is an outlier, far from the rest in
-  either direction. It is a finding only when it is drawn `█`, and then it is in the table
-  too. An outlier drawn `▒` has no gated regression.
+  one has no change to draw, nor one whose base median is zero). A benchmark it names is
+  an outlier, far from the rest in either direction. It is a finding only when it is drawn
+  `█`, and then it is in the table too. An outlier drawn `▒` has no gated regression.
 - The paragraph under the table sums up what passed. A benchmark it counts as new is one
   the base does not have, so nothing gates it.
 

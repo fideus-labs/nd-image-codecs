@@ -216,7 +216,9 @@ that all say `ok` bury the one that does not. From the top:
   job then writes the same heading in its place, as it does when a step before the
   script failed. A run whose commit is no longer the head of the pull request posts
   nothing: runs of successive pushes overlap, and the last to post would win, so an
-  older run could put its report, or that heading, over the newer run's.
+  older run could put its report, or that heading, over the newer run's. A run that
+  cannot read the head posts anyway, as every run did before the check, so then an
+  older run can still post over a newer one.
 - **A chart of the change in median time**, faster at the top.
 - **A table of the rows that did not pass**, with the columns of the full table. It is
   absent when everything passed. As in the full table, the change reads `new` when the

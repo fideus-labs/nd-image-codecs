@@ -133,8 +133,9 @@ broke() {
   if ! $reported && ((exited)); then
     ((exited > 1)) || exited=2
     if [[ "$format" == markdown ]]; then
+      # Best effort: under `set -e` a failed write would skip the cleanup and the status.
       printf '### Benchmarks: ⚠️ could not run\n\nThe run exited with status %s before it had a report. Its error is in %s.\n' \
-        "$exited" "$(run_log)"
+        "$exited" "$(run_log)" || true
     fi
   fi
 }

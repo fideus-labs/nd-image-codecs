@@ -53,8 +53,8 @@ stderr, and the heading and the status a run that broke has.
 `tests/test_bench_workflow.py` runs the shell of `.github/workflows/bench.yml`
 that decides the pull request comment, taken from the real file: a job that
 ended without a report posts a notice that says so, and only a run of the pull
-request's current head posts at all. The `package-versions` CI job runs all
-five:
+request's current head posts at all, unless the run cannot read which commit
+that is. The `package-versions` CI job runs all five:
 
 ```bash
 uvx --with pytest --with pyyaml --from pytest pytest scripts/tests -q
