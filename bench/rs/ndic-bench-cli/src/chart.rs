@@ -626,7 +626,7 @@ mod tests {
     fn an_empty_pack_has_no_bins() {
         // `render` never passes one (the quartiles lie inside the fences),
         // but the histogram of nothing is nothing, not a panic.
-        assert!(bins(&[]).is_empty());
+        assert_eq!(bins(&[]), Vec::new());
     }
 
     #[test]
