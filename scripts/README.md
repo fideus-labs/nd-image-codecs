@@ -49,8 +49,12 @@ runs the round picking of `bench-ab.sh` on synthetic rounds, where a base with
 none of the checkout's benchmarks must come out empty rather than missing, and
 its measuring and report steps against a stub `ndic-bench`: a filtered base
 that runs nothing, what goes to stdout (the pull request comment) and to
-stderr, and the heading and the status a run that broke has. The
-`package-versions` CI job runs all four:
+stderr, and the heading and the status a run that broke has.
+`tests/test_bench_workflow.py` runs the shell of `.github/workflows/bench.yml`
+that decides the pull request comment, taken from the real file: a job that
+ended without a report posts a notice that says so, and only a run of the pull
+request's current head posts at all. The `package-versions` CI job runs all
+five:
 
 ```bash
 uvx --with pytest --with pyyaml --from pytest pytest scripts/tests -q

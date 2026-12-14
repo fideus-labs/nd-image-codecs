@@ -91,8 +91,42 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
         run: scripts/bench-ab.sh "origin/$BASE_REF" --format markdown | tee bench-report.md
 
-      - name: Sticky PR comment with the report
+      # The script says so when it breaks, but not when it is cancelled (a
+      # cancelled run, the timeout above): the runner signals this step's
+      # shell alone, and the script is killed with the job, its report
+      # unwritten. Nor can it when a step before it failed. The comment would
+      # then keep the last push's report, `no regression` as like as not.
+      - name: Say so when the run left no report
         if: always()
+        run: |
+          [[ -s bench-report.md ]] || printf '%s\n\n%s\n' \
+            '### Benchmarks: ⚠️ could not run' \
+            "The job ended before the run had a report: it was cancelled, it timed out, or a step before it failed. Its error is in the log of [the run that wrote this]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)." \
+            > bench-report.md
+
+      # Nothing cancels the run of an older push when a newer one arrives, and
+      # the comment is one comment, so the run that posts last wins: an older
+      # run that ends later, or a cancelled one with the notice above, would
+      # put its report over the newer run's. Only a run of the pull request's
+      # current head posts. When the head cannot be read, the run posts, as
+      # it did before this check.
+      - name: Is this run's commit still the head of the pull request?
+        id: head
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          RUN_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if ! head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha); then
+            echo "::warning::Could not read the head of the pull request; posting the report."
+          elif [[ "$head" != "$RUN_HEAD" ]]; then
+            echo "The pull request is at $head, not $RUN_HEAD: the report is left to its run."
+            echo "stale=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sticky PR comment with the report
+        if: always() && steps.head.outputs.stale != 'true'
         uses: marocchino/sticky-pull-request-comment@v2
         with:
           header: bench-report

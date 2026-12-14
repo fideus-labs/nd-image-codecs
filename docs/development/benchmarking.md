@@ -211,7 +211,12 @@ that all say `ok` bury the one that does not. From the top:
   run broke before it had a report (a base that was not fetched, a side that did not
   build, a lane that crashed, a comparison that failed), the script prints a heading that
   says so (`could not run`) and the error is in the log. Otherwise the comment would come out empty, and keep
-  whatever report the last push wrote.
+  whatever report the last push wrote. A run that is cancelled or times out cannot say
+  so itself, since the runner signals the step's shell and not the script; the `Bench`
+  job then writes the same heading in its place, as it does when a step before the
+  script failed. A run whose commit is no longer the head of the pull request posts
+  nothing: runs of successive pushes overlap, and the last to post would win, so an
+  older run could put its report, or that heading, over the newer run's.
 - **A chart of the change in median time**, faster at the top.
 - **A table of the rows that did not pass**, with the columns of the full table. It is
   absent when everything passed. As in the full table, the change reads `new` when the
