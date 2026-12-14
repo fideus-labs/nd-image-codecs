@@ -41,7 +41,14 @@ merge base with `main` out into a worktree, builds both sides, measures them in
 alternating rounds, and hands `ndic-bench compare` the two record trees. The
 `Bench` workflow runs it on every pull request, on one runner, and the
 benchmark stage of the Fabro workflows runs it in the sandbox. A row regresses
-only when it was slower in every round.
+on time only when it was slower in every round; a worse compression ratio is
+the same in every round and fails it whatever its time.
+
+The default output is a table with every row. The pull request comment is
+`--format markdown`: the verdict, a text chart of how the median times moved
+with the outliers named, a table of only the rows that did not pass, and a
+short summary of those that did. The table with every row then goes to stderr,
+which is the job's log.
 
 ## The gate
 

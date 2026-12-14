@@ -117,6 +117,15 @@ comment.
 comments; csv feeds ad-hoc analysis; the viewer (static site generated into
 `target/benchmarks/site/`) renders record histories and config/ref-lane overlays.
 
+A comparison renders as a table with a row per benchmark in every format but
+markdown. There it is the pull request's report (`report::pull_request`): the
+verdict, a text chart of the changes in median time (`chart.rs`: a histogram,
+with the outliers beyond Tukey's outer fences, and at least five percentage
+points out, taken off its axis and named, at most five a side and the rest of a
+longer tail folded into one line), a
+table of only the rows that tripped the gate, and a few sentences on the rest.
+A hundred rows that all say `ok` bury the one that does not.
+
 ## Workflows (`.github/workflows/`)
 
 | Workflow | Trigger | What it does |

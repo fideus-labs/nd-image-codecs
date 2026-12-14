@@ -25,6 +25,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 use ndic_bench_core::{Baseline, BenchConfig, BenchEntry, BenchRecord, DiffRow, load_records};
 
+mod chart;
 mod report;
 // The workloads themselves: compiled into this binary, they register with
 // `inventory` at link time and are never named directly. The nd-delta lanes
@@ -41,7 +42,10 @@ pub enum Format {
     Json,
     /// Ascii table followed by JSON.
     Both,
-    /// GitHub-flavored markdown table (CI comments).
+    /// GitHub-flavored markdown, for CI comments. A run's records are a
+    /// table; a comparison is the pull request report: the verdict, a chart
+    /// of the time changes, a table of only the rows that did not pass, and
+    /// a summary of those that did.
     Markdown,
     /// Comma-separated values.
     Csv,
@@ -64,6 +68,19 @@ impl Gate {
             Self::Time => row.time_regressed,
             Self::Ratio => row.ratio_regressed,
             Self::Both => row.time_regressed || row.ratio_regressed,
+        }
+    }
+
+    /// Whether `row` has something this gate checks: a time against a base
+    /// time, or a compression ratio against a base ratio. A row without one
+    /// cannot trip it. Mirrors the conditions of `ndic_bench_core::diff`.
+    fn holds(self, row: &DiffRow) -> bool {
+        let time = row.time_change_pct.is_some();
+        let ratio = matches!((row.ratio, row.baseline_ratio), (Some(_), Some(base)) if base > 0.0);
+        match self {
+            Self::Time => time,
+            Self::Ratio => ratio,
+            Self::Both => time || ratio,
         }
     }
 
@@ -344,6 +361,71 @@ fn main() -> ExitCode {
             let rows = ndic_bench_core::diff(&current, &base);
             println!("{}", report::diffs(&rows, format, gate));
             gate_exit(&rows, gate, fail_on_regression)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ndic_bench_core::BenchOutput;
+
+    use super::*;
+
+    fn record(name: &str, median_ns: u64, bytes: Option<(u64, u64)>) -> BenchRecord {
+        BenchRecord::from_output(
+            name,
+            "cfg",
+            "deadbeef",
+            &BenchOutput {
+                raw_ns: vec![median_ns; 3],
+                bytes_in: bytes.map(|(i, _)| i),
+                bytes_out: bytes.map(|(_, o)| o),
+            },
+        )
+    }
+
+    /// `Gate::holds` restates the conditions of `ndic_bench_core::diff`; the
+    /// report's counts are right only while the two agree. Feed `diff` every
+    /// kind of pair and check that a row the gate trips is one it holds, and
+    /// that a new row is one it does not.
+    #[test]
+    fn the_gate_holds_every_row_diff_lets_it_trip_and_no_new_one() {
+        let sizes = [None, Some((1_000, 0)), Some((1_000, 500)), Some((0, 500))];
+        let mut base = Vec::new();
+        let mut current = Vec::new();
+        for (i, base_ns) in [0, 100].into_iter().enumerate() {
+            for (j, base_bytes) in sizes.into_iter().enumerate() {
+                for (k, bytes) in sizes.into_iter().enumerate() {
+                    for (l, ns) in [100, 200].into_iter().enumerate() {
+                        let name = format!("m/{i}{j}{k}{l}");
+                        base.push(record(&name, base_ns, base_bytes));
+                        current.push(record(
+                            &name,
+                            ns,
+                            bytes.map(|(size_in, size_out)| (size_in, size_out * 2)),
+                        ));
+                    }
+                }
+            }
+        }
+        current.push(record("m/new", 100, Some((1_000, 500))));
+        let rows = ndic_bench_core::diff(&current, &base);
+        for gate in [Gate::Time, Gate::Ratio, Gate::Both] {
+            for row in &rows {
+                assert!(!gate.tripped(row) || gate.holds(row), "{gate:?} {row:?}");
+                assert!(
+                    row.baseline_median_ns.is_some() || !gate.holds(row),
+                    "{gate:?} {row:?}"
+                );
+            }
+        }
+        // The pairs reach every outcome: both kinds trip, and each gate has
+        // a row it holds without tripping and a row it does not hold.
+        assert!(rows.iter().any(|r| r.time_regressed));
+        assert!(rows.iter().any(|r| r.ratio_regressed));
+        for gate in [Gate::Time, Gate::Ratio, Gate::Both] {
+            assert!(rows.iter().any(|r| gate.holds(r) && !gate.tripped(r)));
+            assert!(rows.iter().any(|r| !gate.holds(r)));
         }
     }
 }
