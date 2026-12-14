@@ -420,7 +420,7 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(parsed.blocks.is_empty());
+        assert_eq!(parsed.blocks, [] as [ParsedBlock; 0]);
         assert_eq!(parsed.header_len, 1);
     }
 
@@ -539,7 +539,7 @@ mod tests {
             0,
         )
         .unwrap();
-        assert!(parsed.blocks.is_empty());
+        assert_eq!(parsed.blocks, [] as [ParsedBlock; 0]);
         assert_eq!(parsed.header_len, 6 + empty.len());
     }
 }

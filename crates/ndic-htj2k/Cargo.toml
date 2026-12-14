@@ -7,12 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme.workspace = true
 
 [dependencies]
 ndic-core.workspace = true
-bytemuck.workspace = true
 
 [features]
 default = ["std", "simd"]

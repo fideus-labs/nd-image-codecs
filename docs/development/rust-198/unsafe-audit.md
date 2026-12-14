@@ -475,6 +475,6 @@ actually shipped for wasip2 — is clean on both targets.
    only with an aarch64 differential test to back it.
 3. **`rayon` is declared in `[workspace.dependencies]` and used by nothing.** So is `wide`.
    Either wire them up or drop them; `AGENTS.md` currently documents both as if they were
-   load-bearing.
+   load-bearing. *Closed since: both were dropped when the toolchain pin moved past 1.98.*
 4. **`deny(unsafe_code)` says nothing about macro-generated `unsafe`.** If the PyO3 or
    `wasm-bindgen` surface ever needs auditing, it needs `cargo expand`, not this lint.

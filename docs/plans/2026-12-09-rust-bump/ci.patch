@@ -1,0 +1,62 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 19de7b9..28b5994 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -194,8 +194,8 @@ jobs:
+     runs-on: ubuntu-24.04
+     steps:
+       - uses: actions/checkout@v4
+-      # `@stable` is deliberate here and in every other job: `rust-toolchain.toml`
+-      # pins the compiler (1.98.0), and rustup honours that pin over whatever the
++      # `@stable` is deliberate here and in every job but `msrv`: `rust-toolchain.toml`
++      # pins the compiler, and rustup honours that pin over whatever the
+       # action made default, auto-installing it on the first cargo invocation —
+       # along with both `targets` the toml lists. The `targets:` input below is a
+       # narrower thing: it pre-installs, under the action's own toolchain, only
+@@ -203,13 +203,45 @@ jobs:
+       # wasm32-wasip2 is pinned there because the Phase 05 audit clippied against
+       # it (docs/development/rust-198/unsafe-audit.md); no CI job builds for it,
+       # so installing it here would only cost time. Add it if a job ever does.
+-      # No job pins a Rust version.
++      # Only `msrv` names a Rust version, and that one is the MSRV.
+       - uses: dtolnay/rust-toolchain@stable
+         with:
+           targets: wasm32-unknown-unknown
+       - uses: Swatinem/rust-cache@v2
+       - run: cargo check -p ndic-zarr -p ndic-core --target wasm32-unknown-unknown
+ 
++  # The crates promise to build on their MSRV (`rust-version` in the root
++  # Cargo.toml), and every other job compiles with the newer release
++  # `rust-toolchain.toml` pins. Clippy's `incompatible_msrv` flags a newer
++  # standard-library API only in code the `clippy` job compiles — x86-64,
++  # without the `wasm` feature or the CLI's `zarr` one — never in test code,
++  # and never new language syntax. So this job compiles on the MSRV itself:
++  # the workspace with every target, tests included, and the CLI's `zarr`
++  # feature (`ndic zarr`, which the cross-validation job builds), the NEON lane
++  # (`ndic-htj2k` is the one crate with aarch64-only code), and the `wasm`
++  # feature. RUSTUP_TOOLCHAIN overrides the toml, its targets included, so the
++  # action installs this job's own. Keep the version in step with `rust-version`.
++  # The job's RUSTFLAGS drop the workflow's `-Dwarnings` and keep the outliner
++  # guard: the question here is whether the code compiles on the MSRV. A lint
++  # name only the pinned release knows, or a warning only the older one gives,
++  # is a warning on 1.98, not a break; the `clippy` job denies warnings on the
++  # pinned release.
++  msrv:
++    runs-on: ubuntu-24.04
++    env:
++      RUSTUP_TOOLCHAIN: 1.98.0
++      RUSTFLAGS: -Cllvm-args=-enable-machine-outliner=never
++    steps:
++      - uses: actions/checkout@v4
++      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc  # master
++        with:
++          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
++          targets: aarch64-unknown-linux-gnu, wasm32-unknown-unknown
++      - uses: Swatinem/rust-cache@v2
++      - run: cargo check --locked --workspace --all-targets --features ndic-zarr/zarrs,ndic-lift/serde,ndic-cli/zarr
++      - run: cargo check --locked -p ndic-htj2k --all-targets --target aarch64-unknown-linux-gnu
++      - run: cargo check --locked -p ndic-zarr --target wasm32-unknown-unknown --features wasm
++
+   # Two documentation builds: rustdoc for the API, mystmd for the prose site.
+   # The MyST half runs `npm run check` (docs/package.json) — the same script
+   # .readthedocs.yaml runs to deploy the site, so a green `docs` job means the
