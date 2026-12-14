@@ -206,12 +206,17 @@ fn widen_plane(bytes: &[u8], dtype: SampleType) -> Result<Vec<i32>> {
 }
 
 /// Writes decoded `i32` samples back as native-endian `dtype` elements,
-/// range-checking (a corrupt chunk must error, not wrap).
+/// range-checking (a corrupt chunk, or a data type too narrow for it, must error, not wrap).
+///
+/// A signed plane decoded at a reduced resolution is not clamped, so a level derived from one
+/// can hold values outside its base's data type; the refusal names a data type to declare
+/// instead, one that holds `samples` (as `nd_lift`'s refusal does, no narrower than `dtype`).
+/// [`decode_chunk`] and the partial decoder name one that holds every plane of the chunk.
 ///
 /// Each arm extends through a `flat_map` over fixed-size arrays, which is
 /// `TrustedLen`, so the output grows once rather than once per sample.
 pub fn narrow_samples(samples: &[i32], dtype: SampleType, out: &mut Vec<u8>) -> Result<()> {
-    fn check(lo: i64, hi: i64, samples: &[i32], dtype: SampleType) -> Result<()> {
+    fn check(lo: i64, hi: i64, samples: &[i32], name: &str) -> Result<()> {
         // The bounds of i32 samples are i32, so the reduction runs in 32-bit lanes and widens
         // once, after the fold.
         let (min, max) = samples
@@ -219,11 +224,12 @@ pub fn narrow_samples(samples: &[i32], dtype: SampleType, out: &mut Vec<u8>) -> 
             .fold((i32::MAX, i32::MIN), |(lo, hi), &v| (lo.min(v), hi.max(v)));
         let (min, max) = (i64::from(min), i64::from(max));
         if !samples.is_empty() && (min < lo || max > hi) {
-            return Err(Error::Codestream {
-                offset: 0,
+            return Err(Error::InvalidArgument {
                 message: format!(
-                    "decoded sample range [{min}, {max}] does not fit dtype {dtype:?} \
-                     (corrupt or mismatched chunk)"
+                    "htj2k decode: samples span [{min}, {max}], which {} holds but {name} does \
+                     not; the array's data_type is too narrow for this chunk, or the chunk is \
+                     corrupt",
+                    crate::lift::holding_dtype(min.into(), max.into(), name)
                 ),
             });
         }
@@ -232,23 +238,23 @@ pub fn narrow_samples(samples: &[i32], dtype: SampleType, out: &mut Vec<u8>) -> 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     match dtype {
         SampleType::U8 => {
-            check(0, 0xFF, samples, dtype)?;
+            check(0, 0xFF, samples, "uint8")?;
             out.extend(samples.iter().map(|&v| v as u8));
         }
         SampleType::I8 => {
-            check(i64::from(i8::MIN), i64::from(i8::MAX), samples, dtype)?;
+            check(i64::from(i8::MIN), i64::from(i8::MAX), samples, "int8")?;
             out.extend(samples.iter().map(|&v| (v as i8) as u8));
         }
         SampleType::U16 => {
-            check(0, 0xFFFF, samples, dtype)?;
+            check(0, 0xFFFF, samples, "uint16")?;
             out.extend(samples.iter().flat_map(|&v| (v as u16).to_ne_bytes()));
         }
         SampleType::I16 => {
-            check(i64::from(i16::MIN), i64::from(i16::MAX), samples, dtype)?;
+            check(i64::from(i16::MIN), i64::from(i16::MAX), samples, "int16")?;
             out.extend(samples.iter().flat_map(|&v| (v as i16).to_ne_bytes()));
         }
         SampleType::U32 => {
-            check(0, i64::from(u32::MAX), samples, dtype)?;
+            check(0, i64::from(u32::MAX), samples, "uint32")?;
             out.extend(samples.iter().flat_map(|&v| (v as u32).to_ne_bytes()));
         }
         SampleType::I32 => {
@@ -437,7 +443,9 @@ pub fn decode_plane(header: &ChunkHeader, plane_bytes: &[u8]) -> Result<Vec<i32>
 /// order.
 ///
 /// # Errors
-/// [`Error::Codestream`] on malformed chunks or a shape/dtype mismatch.
+/// [`Error::Codestream`] on malformed chunks or a shape mismatch;
+/// [`Error::InvalidArgument`] when the samples do not fit `dtype`, naming the range the samples
+/// of every plane span and a data type that holds it.
 pub fn decode_chunk(chunk: &[u8], shape: &[usize], dtype: SampleType) -> Result<Vec<u8>> {
     let (header, ranges) = plane_ranges(chunk)?;
     if header.dims.len() != shape.len()
@@ -457,7 +465,7 @@ pub fn decode_chunk(chunk: &[u8], shape: &[usize], dtype: SampleType) -> Result<
     }
     let elements = shape.iter().product::<usize>();
     let mut out = Vec::with_capacity(elements * dtype.size_bytes());
-    for &(offset, len) in &ranges {
+    for (p, &(offset, len)) in ranges.iter().enumerate() {
         let plane = &chunk[offset..offset + len];
         // A stored plane already holds the dtype's little-endian elements.
         if let Some(stored) = header.stored_plane(plane)?
@@ -469,14 +477,321 @@ pub fn decode_chunk(chunk: &[u8], shape: &[usize], dtype: SampleType) -> Result<
             continue;
         }
         let samples = decode_plane(&header, plane)?;
-        narrow_samples(&samples, dtype, &mut out)?;
+        if let Err(err) = narrow_samples(&samples, dtype, &mut out) {
+            let Error::InvalidArgument { .. } = err else {
+                return Err(err);
+            };
+            // The span of the whole chunk: this plane's, then the earlier planes', read back one
+            // plane at a time from `out` (narrowing writes nothing it refuses, so `out` holds
+            // exactly those planes, and the refused plane has samples), then the later planes',
+            // each decoded in turn. A stored plane copied as is was never range-checked, so one
+            // that does not read back is decoded instead, which returns its decode error.
+            let mut span = widen_span(EMPTY_SPAN, &samples);
+            let earlier = out.chunks_exact(samples.len() * dtype.size_bytes());
+            for (earlier, &(offset, len)) in earlier.zip(&ranges[..p]) {
+                let earlier = widen_plane(earlier, dtype)
+                    .or_else(|_| decode_plane(&header, &chunk[offset..offset + len]))?;
+                span = widen_span(span, &earlier);
+            }
+            for &(offset, len) in &ranges[p + 1..] {
+                span = widen_span(span, &decode_plane(&header, &chunk[offset..offset + len])?);
+            }
+            return Err(chunk_refusal(span, dtype, err));
+        }
     }
     Ok(out)
+}
+
+/// The span of no samples, which [`widen_span`] widens to the first sample's.
+pub(crate) const EMPTY_SPAN: (i32, i32) = (i32::MAX, i32::MIN);
+
+/// `span` widened to hold every sample of `samples`.
+pub(crate) fn widen_span(span: (i32, i32), samples: &[i32]) -> (i32, i32) {
+    samples
+        .iter()
+        .fold(span, |(lo, hi), &v| (lo.min(v), hi.max(v)))
+}
+
+/// The refusal for a chunk whose samples do not fit `dtype`, from `span`, the range the samples
+/// of every plane of the chunk span.
+///
+/// A plane's own range can name a data type that another plane leaves, so the callers widen the
+/// refused plane's span by every other plane, one at a time: [`decode_chunk`] reads back the
+/// planes it has already narrowed and decodes the rest, and the partial decoder, which narrowed
+/// only a window of each, decodes the others again. Only a refused read pays for that. A plane
+/// that does not decode makes the chunk malformed, which no data type fixes, so the callers
+/// return its error instead. `refused` is the plane's own refusal.
+pub(crate) fn chunk_refusal(span: (i32, i32), dtype: SampleType, refused: Error) -> Error {
+    // The span holds the refused plane's samples, so narrowing it refuses too, over the chunk.
+    narrow_samples(&[span.0, span.1], dtype, &mut Vec::new()).map_or_else(|err| err, |()| refused)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reduced-resolution level derived from an `htj2k`-only `int16` array. A signed plane is
+    /// not clamped at a reduced resolution, so samples at the type's limits beside a sharp edge
+    /// give a level outside `int16`. The refusal names the type that holds it, and that type
+    /// reads the same stored chunk.
+    #[test]
+    fn a_signed_derived_level_names_the_data_type_that_holds_it() {
+        use ndic_codestream::reader::Codestream;
+
+        let shape = [2, 32, 32];
+        let bytes: Vec<u8> = (0..shape.iter().product::<usize>())
+            .map(|i| if i % 4 == 0 { i16::MAX } else { i16::MIN })
+            .flat_map(i16::to_ne_bytes)
+            .collect();
+        let levels = |xy_levels| Htj2kConfig {
+            xy_levels,
+            ..Htj2kConfig::default()
+        };
+        let base = encode_chunk(&bytes, &shape, SampleType::I16, &levels(2)).unwrap();
+        let (_, ranges) = plane_ranges(&base).unwrap();
+        let reduced: Vec<u8> = ranges
+            .into_iter()
+            .flat_map(|(offset, len)| {
+                Codestream::parse(&base[offset..offset + len])
+                    .unwrap()
+                    .decode_to_resolution(1)
+                    .unwrap()
+                    .comps
+                    .swap_remove(0)
+            })
+            .flat_map(i32::to_ne_bytes)
+            .collect();
+        let shape = [2, 16, 16];
+        let derived = encode_chunk(&reduced, &shape, SampleType::I32, &levels(1)).unwrap();
+
+        let err = decode_chunk(&derived, &shape, SampleType::I16).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: htj2k decode: samples span [-49151, 16384], which int32 holds but \
+             int16 does not; the array's data_type is too narrow for this chunk, or the chunk is \
+             corrupt"
+        );
+        assert_eq!(
+            decode_chunk(&derived, &shape, SampleType::I32).unwrap(),
+            reduced
+        );
+    }
+
+    /// The same derivation from an `htj2k`-only `uint16` array keeps its data type: the reader
+    /// clamps an unsigned plane at a reduced resolution, so the band that falls below zero beside
+    /// a sharp edge (the signed case above) stops at 0, and the level reads as `uint16`.
+    #[test]
+    fn an_unsigned_derived_level_keeps_its_data_type() {
+        use ndic_codestream::reader::Codestream;
+
+        let shape = [2, 32, 32];
+        let bytes: Vec<u8> = (0..shape.iter().product::<usize>())
+            .map(|i| if i % 4 == 0 { u16::MAX } else { 0 })
+            .flat_map(u16::to_ne_bytes)
+            .collect();
+        let levels = |xy_levels| Htj2kConfig {
+            xy_levels,
+            ..Htj2kConfig::default()
+        };
+        let base = encode_chunk(&bytes, &shape, SampleType::U16, &levels(2)).unwrap();
+        let (_, ranges) = plane_ranges(&base).unwrap();
+        let reduced: Vec<i32> = ranges
+            .into_iter()
+            .flat_map(|(offset, len)| {
+                Codestream::parse(&base[offset..offset + len])
+                    .unwrap()
+                    .decode_to_resolution(1)
+                    .unwrap()
+                    .comps
+                    .swap_remove(0)
+            })
+            .collect();
+        assert_eq!(
+            reduced.iter().min(),
+            Some(&0),
+            "the clamp stops the band at 0"
+        );
+        let reduced: Vec<u8> = reduced
+            .into_iter()
+            .flat_map(|v| u16::try_from(v).unwrap().to_ne_bytes())
+            .collect();
+        let shape = [2, 16, 16];
+        let derived = encode_chunk(&reduced, &shape, SampleType::U16, &levels(1)).unwrap();
+
+        assert_eq!(
+            decode_chunk(&derived, &shape, SampleType::U16).unwrap(),
+            reduced
+        );
+    }
+
+    /// The refusal names a data type for the whole chunk, not for the plane that failed first:
+    /// a later plane can reach further, and the type that holds the first would refuse it.
+    #[test]
+    fn the_refusal_names_a_data_type_that_holds_every_plane() {
+        let shape = [2, 8, 8];
+        let mut values = vec![0_i32; 2 * 8 * 8];
+        values[0] = -1;
+        values[64 + 63] = -40_000;
+        values[64] = 9;
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let chunk = encode_chunk(&bytes, &shape, SampleType::I32, &Htj2kConfig::default()).unwrap();
+
+        let err = decode_chunk(&chunk, &shape, SampleType::U16).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: htj2k decode: samples span [-40000, 9], which int32 holds but \
+             uint16 does not; the array's data_type is too narrow for this chunk, or the chunk is \
+             corrupt"
+        );
+        assert_eq!(
+            decode_chunk(&chunk, &shape, SampleType::I32).unwrap(),
+            bytes
+        );
+    }
+
+    /// The planes before the refused one are read back from the decoded output rather than
+    /// decoded again, and the planes after it are decoded: the span holds every one of them. Here
+    /// the maximum lies in the second of two planes that fit `uint8` and the minimum after the
+    /// refused third plane, so a span that missed either names a different range.
+    #[test]
+    fn the_refusal_spans_the_planes_before_and_after_the_refused_one() {
+        let shape = [4, 8, 8];
+        let mut values = vec![0_i32; 4 * 8 * 8];
+        values[3] = 100;
+        values[64 + 5] = 255;
+        values[2 * 64 + 9] = -1;
+        values[3 * 64 + 63] = -200;
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let chunk = encode_chunk(&bytes, &shape, SampleType::I32, &Htj2kConfig::default()).unwrap();
+
+        let err = decode_chunk(&chunk, &shape, SampleType::U8).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: htj2k decode: samples span [-200, 255], which int16 holds but \
+             uint8 does not; the array's data_type is too narrow for this chunk, or the chunk is \
+             corrupt"
+        );
+    }
+
+    /// Each refusing arm prints its own Zarr name, which `holding_dtype` parses back into a width
+    /// and a sign; a name it does not know falls through to 64 bits, so a mistyped one would name
+    /// a type `htj2k` cannot read. One row per data type that can refuse (`int32` holds every
+    /// sample), with the rows of `lift::tests::the_refusal_names_every_narrowing_data_type`.
+    #[test]
+    fn the_refusal_names_every_narrowing_data_type() {
+        for (dtype, samples, expected) in [
+            (
+                SampleType::U8,
+                [-1, 3],
+                "span [-1, 3], which int8 holds but uint8 does not",
+            ),
+            (
+                SampleType::I8,
+                [0, 200],
+                "span [0, 200], which int16 holds but int8 does not",
+            ),
+            (
+                SampleType::U16,
+                [1, 70_000],
+                "span [1, 70000], which uint32 holds but uint16 does not",
+            ),
+            (
+                SampleType::I16,
+                [-40_000, 0],
+                "span [-40000, 0], which int32 holds but int16 does not",
+            ),
+            (
+                SampleType::U32,
+                [-5, 10],
+                "span [-5, 10], which int32 holds but uint32 does not",
+            ),
+        ] {
+            let err = narrow_samples(&samples, dtype, &mut Vec::new()).unwrap_err();
+            assert!(
+                matches!(err, Error::InvalidArgument { .. }),
+                "{dtype:?}: {err}"
+            );
+            assert!(err.to_string().contains(expected), "{dtype:?}: {err}");
+        }
+    }
+
+    /// A refused chunk whose later plane does not decode is malformed, which no data type fixes:
+    /// the refusal gives way to that plane's decode error rather than naming a data type.
+    #[test]
+    fn a_refused_chunk_with_a_plane_that_does_not_decode_reports_the_plane() {
+        let shape = [3, 8, 8];
+        let mut values = vec![0_i32; 3 * 8 * 8];
+        values[0] = -1;
+        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let mut chunk =
+            encode_chunk(&bytes, &shape, SampleType::I32, &Htj2kConfig::default()).unwrap();
+        // The index still locates plane 1, so the first pass refuses plane 0 before reaching it.
+        let (header, ranges) = plane_ranges(&chunk).unwrap();
+        let (offset, len) = ranges[1];
+        chunk[offset..offset + len].fill(0);
+        let corrupt = decode_plane(&header, &chunk[offset..offset + len]).unwrap_err();
+
+        let err = decode_chunk(&chunk, &shape, SampleType::U16).unwrap_err();
+        assert!(matches!(err, Error::Codestream { .. }), "{err}");
+        assert_eq!(err.to_string(), corrupt.to_string());
+    }
+
+    /// The same holds for an earlier plane that does not decode: a stored `uint32` plane is
+    /// copied into the output as is, never range-checked, so a sample above `i32::MAX` (which
+    /// `encode_chunk` refuses, but another writer or a corrupt chunk can hold) surfaces only when
+    /// a later plane is refused. That read reports the stored plane's decode error, as an `int32`
+    /// read of the chunk and the partial decoder do, not the encoder's range advice. With a
+    /// sample that fits, the stored plane is read back into the span like any other.
+    #[test]
+    fn a_refused_chunk_with_an_earlier_stored_plane_that_does_not_decode_reports_the_plane() {
+        let (h, w) = (16, 16);
+        let shape = [2, h, w];
+        let config = Htj2kConfig {
+            index: false,
+            ..Htj2kConfig::default()
+        };
+        let header = ChunkHeader {
+            dims: vec![2, 16, 16],
+            xy_levels: config.xy_levels,
+            planes: None,
+            stored: true,
+        };
+        // Plane 0 is a stored `uint32` plane whose first sample is `first`; plane 1 is a coded
+        // plane holding −1, which `uint32` refuses.
+        let mut second = vec![0_i32; h * w];
+        second[0] = -1;
+        let second: Vec<u8> = second.iter().flat_map(|v| v.to_ne_bytes()).collect();
+        let coded = encode_chunk(&second, &[1, h, w], SampleType::I32, &config).unwrap();
+        let (_, ranges) = plane_ranges(&coded).unwrap();
+        let (offset, len) = ranges[0];
+        assert!(!StoredPlane::is_stored(&coded[offset..]));
+        let chunk = |first: u32| {
+            let mut plane = vec![0_u32; h * w];
+            plane[0] = first;
+            let plane: Vec<u8> = plane.iter().flat_map(|v| v.to_ne_bytes()).collect();
+            let stored = store_plane(&plane, SampleType::U32);
+            let mut chunk = header.to_bytes();
+            chunk.extend_from_slice(&stored);
+            chunk.extend_from_slice(&coded[offset..offset + len]);
+            (chunk, stored)
+        };
+
+        let (malformed, stored) = chunk(3_000_000_000);
+        let corrupt = decode_plane(&header, &stored).unwrap_err();
+        for dtype in [SampleType::U32, SampleType::I32] {
+            let err = decode_chunk(&malformed, &shape, dtype).unwrap_err();
+            assert!(matches!(err, Error::Codestream { .. }), "{dtype:?}: {err}");
+            assert_eq!(err.to_string(), corrupt.to_string(), "{dtype:?}");
+        }
+
+        let (refused, _) = chunk(7);
+        let err = decode_chunk(&refused, &shape, SampleType::U32).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: htj2k decode: samples span [-1, 7], which int32 holds but uint32 \
+             does not; the array's data_type is too narrow for this chunk, or the chunk is corrupt"
+        );
+    }
 
     fn ramp_u16(shape: &[usize]) -> Vec<u8> {
         let n: usize = shape.iter().product();

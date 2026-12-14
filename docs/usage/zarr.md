@@ -139,6 +139,129 @@ metadata, zarr-python for the codec-bearing arrays; see
 [Python → OME-Zarr](./python.md#ome-zarr) for the recipe and why the split is
 needed.
 
+### Derived resolution levels
+
+**A level derived from the reduced resolutions of nd-lift-ht chunks needs a
+signed data type when its codecs include `nd_lift`.** Such a level is built
+without resampling: each coefficient plane of a chunk is decoded to a lower
+resolution and coded again as a plane of the smaller level. Its values do not
+stay inside the base array's range. A reduced resolution is the low-pass (LL)
+band of the reversible 5/3 wavelet, and that filter has negative taps, so the
+band falls below zero where samples approach zero beside brighter structure and
+rises above the input maximum beside the brightest samples. In
+[issue #35](https://github.com/fideus-labs/nd-image-codecs/issues/35) a `uint16`
+volume spanning `[91, 2557]` gave derived levels spanning `[-418, 2850]` and
+`[-279, 2907]`.
+
+Check the `codecs` list in the level's `zarr.json` before you edit anything.
+`nd_lift` codes a signed `int32` plane, and a reduced resolution of a signed
+plane is not clamped. The builder emits `nd_lift` only for an axis it
+decorrelates, by default `z` and `t` when their chunk extent is above 1, so
+with the defaults a `(y, x)` chunk, or a `(1, y, x)` chunk of a `zyx` array, is
+coded by `htj2k` alone:
+
+- An unsigned `htj2k`-only level keeps its base's data type. `htj2k` codes its
+  samples as an unsigned plane, and the reader clamps an unsigned plane decoded
+  at a reduced resolution to the bit depth it was coded with, as JPEG 2000
+  decoders do. Nothing needs to change.
+- A signed `htj2k`-only level is not clamped. Beside samples near its type's
+  limits it can leave the type, and `htj2k` refuses it with a message of the
+  same form (`htj2k decode: samples span …`). The remedy below applies: declare
+  the wider signed type the message names, such as `int32` for an `int16`
+  level.
+
+A derived level with `nd_lift` that inherits `data_type: uint16` from its base
+cannot hold the values of issue #35, and `nd_lift` refuses every chunk that
+leaves the range:
+
+```text
+nd_lift decode: coefficients span [-279, 2907], which int16 holds but uint16 does not; the array's data_type is too narrow for this chunk, or the chunk is corrupt
+```
+
+The message names the smallest data type that holds the chunk being decoded
+and is no narrower than the declared one (and signed, if the declared one is).
+Another chunk can need a wider type. Declare the level with a signed type that
+holds all of its chunks and its `fill_value`:
+
+- `int32` holds any level whose base has at most 32 bits. It is the type of
+  `nd_lift`'s coefficient plane, so nothing is narrowed and nothing can be
+  refused. `htj2k` codes samples of at most 32 bits, so no nd-lift-ht level
+  has a wider base.
+- `int16` is enough when the level's values and its `fill_value` fit it, as
+  they do above with a `fill_value` of 0. A `uint16` level whose `fill_value`
+  is 65535 needs `int32`: zarr-python rejects `int16` metadata with that fill
+  before it reads a chunk, and `int32` keeps both the stored samples and what a
+  missing chunk reads as.
+- A `uint32` level whose `fill_value` lies above the `int32` range, such as
+  4294967295, has no data type that holds that fill and reads its chunks:
+  `int32` cannot hold the fill, and `htj2k` refuses `int64`. Change
+  `fill_value` to one `int32` holds along with `data_type`; a missing chunk
+  then reads as the new fill.
+
+The fix is a metadata edit, and no chunk is rewritten: change `data_type` (and,
+in that last case, `fill_value`) in the level's `zarr.json`. Every data type
+of at most 32 bits reads the same `int32` coefficient plane, so among them the
+declared type selects only what the decoded values are narrowed to, never how
+the stored bytes are read. A base level whose samples fit the signed type can
+declare it too, which keeps one data type across the pyramid.
+
+A hierarchy with consolidated metadata, such as the one the
+[Python OME-Zarr recipe](./python.md#ome-zarr) writes, keeps a second copy of
+the level's metadata in the group's `zarr.json`, and zarr-python reads a level
+opened through the group from that copy. Run `zarr.consolidate_metadata(store)`
+after the edit, or the group still reads the level as `uint16` and refuses it.
+
+Only the chunks whose values leave the range are refused, so one chunk that
+reads does not show that the others do. After changing the data type, read
+every chunk of the level through the group, which uses the metadata a viewer
+will. Read one chunk at a time and keep none: a level can be larger than
+memory, the more so once it is widened to `int32`, and `level[...]` would
+build it as one array. On a sharded level a chunk is an inner chunk:
+`level.cdata_shape` counts them and `level.chunks` gives their shape, but
+`level.blocks` indexes whole shards. The check therefore reads each chunk by
+its slices.
+
+```python
+def check_level(store, path):
+    """Read every chunk of the level at `path` through its group, one at a time."""
+    level = zarr.open_group(store, mode="r")[path]
+    for index in np.ndindex(level.cdata_shape):
+        chunk = tuple(slice(i * n, (i + 1) * n) for i, n in zip(index, level.chunks))
+        level[chunk]   # refused if the data type does not hold this chunk
+```
+
+Call it with the repaired store and the level's path, such as
+`check_level("volume.ome.zarr", "s3")`. It opens the store read-only, so it
+cannot change the pyramid it checks. The example below builds a small pyramid
+of its own to check. It creates the group with `zarr.create_group`, which
+refuses a store that already holds a group, so pointed at a real pyramid it
+stops before writing anything.
+
+```python
+# A stand-in for a repaired pyramid: level s3 declared int16, with nd_lift in
+# its codecs, in a group whose metadata was consolidated again. The level is
+# one shard of eight chunks.
+pyramid: dict = {}
+level_codecs = codec_series(axes=list("zyx"), chunk_shape=[4, 32, 32],
+                            dtype="int16", family="nd-lift-ht")
+at = next(i for i, codec in enumerate(level_codecs) if codec["name"] in SERIALIZERS)
+level = zarr.create_group(pyramid).create_array(
+    "s3", shape=(8, 64, 64), shards=(8, 64, 64), chunks=(4, 32, 32), dtype="int16",
+    filters=level_codecs[:at], serializer=level_codecs[at],
+    compressors=level_codecs[at + 1:], fill_value=0,
+)
+level[...] = (np.arange(8 * 64 * 64) * 13 % 3187 - 279).reshape(8, 64, 64)
+zarr.consolidate_metadata(pyramid)
+
+check_level(pyramid, "s3")
+```
+
+A level that reads shows that its data type holds every chunk, not that no
+chunk is damaged: a damaged chunk can decode to values that fit, and the span
+in a refusal cannot tell the two apart either. That takes evidence from outside
+the values, such as a checksum codec (`crc32c`) in the level's codecs or a
+comparison with the level derived again from its base.
+
 ## Migration
 
 ```python
