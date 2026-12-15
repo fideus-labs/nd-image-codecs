@@ -248,29 +248,28 @@ fn several_tiles_stay_unsupported() {
     let cell = 1u32 << (4 + 15);
     let origin = (cell, 2 * cell);
     let (xsiz, ysiz) = (origin.0 + 190, origin.1 + 121);
+    let mut cases = Vec::new();
     for tile_origin in [(0, 0), (1, origin.1 - 1)] {
         // The smallest single tile, then one sample narrower and one sample shorter.
         let smallest = (xsiz - tile_origin.0, ysiz - tile_origin.1);
-        for (tile_size, tiles) in [
-            ((smallest.0 - 1, smallest.1), (2, 1)),
-            ((smallest.0, smallest.1 - 1), (1, 2)),
-            ((smallest.0 - 1, smallest.1 - 1), (2, 2)),
-            ((64, 64), (0, 0)),
-        ] {
-            let moved = moved(&stream, origin, tile_origin, tile_size);
-            // The stream parses; it is the decode and the index that say what is missing.
-            let cs = Codestream::parse(&moved).expect("parse");
-            if tiles != (0, 0) {
-                assert_eq!(cs.siz.tile_grid(), tiles);
-            }
-            assert_ne!(cs.siz.tile_grid(), (1, 1));
-            let what = format!("tile grid {tile_origin:?}, tile {tile_size:?}");
-            unsupported_for_tiles(cs.decode(), &what);
-            unsupported_for_tiles(cs.decode_to_resolution(0), &what);
-            unsupported_for_tiles(cs.packet_index(), &what);
-            unsupported_for_tiles(RangeIndex::from_codestream(&cs), &what);
-            unsupported_for_tiles(RangeIndex::region(&cs, (0, 0, 8, 8), 0), &what);
-        }
+        cases.push((tile_origin, (smallest.0 - 1, smallest.1), (2, 1)));
+        cases.push((tile_origin, (smallest.0, smallest.1 - 1), (1, 2)));
+        cases.push((tile_origin, (smallest.0 - 1, smallest.1 - 1), (2, 2)));
+    }
+    // Small tiles from the image origin, so that the first tile holds image samples as T.800
+    // requires: 190x121 is 3x2 tiles of 64.
+    cases.push((origin, (64, 64), (3, 2)));
+    for (tile_origin, tile_size, tiles) in cases {
+        let moved = moved(&stream, origin, tile_origin, tile_size);
+        // The stream parses; it is the decode and the index that say what is missing.
+        let cs = Codestream::parse(&moved).expect("parse");
+        assert_eq!(cs.siz.tile_grid(), tiles);
+        let what = format!("tile grid {tile_origin:?}, tile {tile_size:?}");
+        unsupported_for_tiles(cs.decode(), &what);
+        unsupported_for_tiles(cs.decode_to_resolution(0), &what);
+        unsupported_for_tiles(cs.packet_index(), &what);
+        unsupported_for_tiles(RangeIndex::from_codestream(&cs), &what);
+        unsupported_for_tiles(RangeIndex::region(&cs, (0, 0, 8, 8), 0), &what);
     }
 }
 
@@ -301,6 +300,31 @@ fn a_tile_grid_past_the_image_origin_is_malformed() {
         Codestream::parse(&moved),
         Err(Error::Codestream { .. })
     ));
+}
+
+#[test]
+fn an_extent_that_implies_too_many_packets_is_refused_before_ordering_them() {
+    // One tile reaching to 2^32 - 1 with maximal precincts implies 2^17 x 2^17 precincts at the
+    // top resolution: an order of them does not fit in memory. The writer's `PLT` lists four
+    // packets, and the count alone refuses the stream.
+    let stream = encode(64, 40, 3, ProgressionOrder::Rpcl);
+    let mut huge = moved(&stream, (1, 1), (0, 0), (u32::MAX, u32::MAX));
+    put(&mut huge, XSIZ, u32::MAX);
+    put(&mut huge, YSIZ, u32::MAX);
+    let cs = Codestream::parse(&huge).expect("parse");
+    assert_eq!(cs.siz.tile_grid(), (1, 1));
+    assert!(cs.precinct_grid(3).nx >= 1 << 17);
+    for result in [
+        cs.packet_index().map(|_| ()),
+        RangeIndex::from_codestream(&cs).map(|_| ()),
+    ] {
+        match result {
+            Err(Error::Codestream { message, .. }) => {
+                assert!(message.contains("fewer packets"), "{message}");
+            }
+            other => panic!("expected a codestream error, got {other:?}"),
+        }
+    }
 }
 
 #[test]

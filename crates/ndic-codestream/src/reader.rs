@@ -443,6 +443,33 @@ impl<'a> Codestream<'a> {
             }
         }
 
+        // Count the packets the geometry implies before building their order: a hostile `SIZ`
+        // with small precincts implies more than memory holds, and `PLT` says how many there
+        // are. Overflow is "more than `PLT` lists".
+        let listed: usize = self.tile_parts.iter().map(|tp| tp.plt.len()).sum();
+        let expected = (0..=self.cod.decomps).try_fold(0usize, |n, r| {
+            let grid = self.precinct_grid(r);
+            grid.nx
+                .checked_mul(grid.ny)?
+                .checked_mul(self.siz.comps.len())?
+                .checked_add(n)
+        });
+        match expected {
+            Some(expected) if listed > expected => {
+                return Err(err(
+                    self.first_tile_offset,
+                    "PLT lists more packets than expected",
+                ));
+            }
+            Some(expected) if listed == expected => {}
+            _ => {
+                return Err(err(
+                    self.data.len(),
+                    "PLT covers fewer packets than expected",
+                ));
+            }
+        }
+
         let order = self.packet_sequence();
         let mut spans = Vec::with_capacity(order.len());
         let mut oi = 0;

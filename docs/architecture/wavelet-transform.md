@@ -89,11 +89,13 @@ checked by proptest with extreme-value inputs.
 
 A codestream can declare up to 31 magnitude bits per subband, and a hostile one
 can fill them and overflow the 5/3 synthesis, which a stream within the budget
-above never does. Every inverse lifting step therefore wraps, in the scalar code, the portable lane, and the scalar tails of
-the NEON and AVX2 kernels, as their vector bodies always did. A hostile stream
-then decodes to garbage samples on every lane and in every build, and a build
-with overflow checks does not panic. For a valid stream the arithmetic is
-unchanged: the release build's lifting loops compile to the same instructions.
+above never does. Every inverse lifting step therefore wraps, in the scalar code,
+the portable lane, and the scalar tails of the NEON and AVX2 kernels, as their
+vector bodies always did: an overflow in the inverse lifting wraps on every
+lane and in every build, and does not panic a build with overflow checks. The
+steps after it in the reader, the inverse colour transform and the DC level
+shift, still add plainly. For a valid stream the arithmetic is unchanged: the
+release build's lifting loops compile to the same instructions.
 
 ## Testing
 

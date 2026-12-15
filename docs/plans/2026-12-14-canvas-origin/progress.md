@@ -297,12 +297,18 @@ What the description has to carry, from the task and from the plan review:
   planes at the origin.
 - Breaking for Rust callers of `ndic_codestream::geometry` (see the commit's footer and
   `CHANGELOG.md`).
-- No `unsafe` added, nothing inside `mod neon` or `mod avx2` edited.
+- No `unsafe` added and no `unsafe` scope widened. Inside `mod neon` and `mod avx2` only
+  the safe scalar tails changed, to wrapping arithmetic (review pass 2, below); their
+  vector bodies and `unsafe` blocks are as they were.
 - Benchmarks: `bench-ab.sh` reported no regression, on a machine too loaded to resolve a
   small one (Phase 6 above). Quote no percentage from it.
-- A defect found and **not** fixed, for an issue of its own: a `QCD` exponent of 31
-  overflows the 32-bit lifting of the inverse transform, which panics in a debug build and
-  wraps in a release one, at any origin (Phase 5 above, and findings.md).
+- A defect found and fixed here: a `QCD` exponent of 31 overflowed the 32-bit lifting of
+  the inverse transform, which panicked in a debug build and wrapped in a release one, at
+  any origin (Phase 5 above, and findings.md). First deferred, then fixed in review pass 2
+  because the odd start made one corrupt byte enough to panic: every inverse lifting step
+  now wraps, in the scalar code and all three lanes, and the corruption test no longer
+  bounds the declared magnitude. The reader's inverse RCT and DC level shift still add
+  plainly; no corrupted stream tried reaches an overflow there.
 - A second one noted at the plan stage, also not from this change: a hostile single-tile
   `SIZ` with a huge extent reaches `vec![0; width * height]`.
 
