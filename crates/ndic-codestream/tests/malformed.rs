@@ -336,3 +336,115 @@ fn a_zero_length_plt_entry_is_refused() {
         );
     }
 }
+
+/// Rewrites the writer's stream so its packet headers are packed: they move out of the tile
+/// body into a `PPM` segment in the main header (`ppt == false`) or into a `PPT` segment in
+/// the tile-part header (`ppt == true`), and the `PLT` entries, which count the bytes in the
+/// body, drop to zero. `Psot` and `TLM` are patched to match. Every packet of the input must be
+/// a lone header byte, so the body is the headers and nothing else.
+fn pack_headers(stream: &[u8], ppt: bool) -> Vec<u8> {
+    let cs = Codestream::parse(stream).unwrap();
+    let spans = cs.packet_index().unwrap();
+    assert!(spans.iter().all(|s| s.len == 1), "{spans:?}");
+    let [tp] = cs.tile_parts.as_slice() else {
+        panic!("one tile-part expected");
+    };
+    let headers = &stream[tp.body.clone()];
+    let (sot, main_end) = (tp.offset, cs.first_tile_offset);
+    let sod = tp.body.start - 2;
+
+    // `PPM`: `Zppm`, then `Nppm` (four bytes) ahead of the tile-part's headers. `PPT`: `Zppt`.
+    let mut segment = vec![0xFF, if ppt { 0x61 } else { 0x60 }, 0, 0, 0];
+    if !ppt {
+        segment.extend_from_slice(&(headers.len() as u32).to_be_bytes());
+    }
+    segment.extend_from_slice(headers);
+    let lseg = (segment.len() - 2) as u16;
+    segment[2..4].copy_from_slice(&lseg.to_be_bytes());
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&stream[..main_end]);
+    if !ppt {
+        out.extend_from_slice(&segment);
+    }
+    out.extend_from_slice(&stream[main_end..sod]);
+    if ppt {
+        out.extend_from_slice(&segment);
+    }
+    out.extend_from_slice(&stream[sod..tp.body.start]);
+    out.extend_from_slice(&stream[tp.body.end..]);
+
+    // The tile-part loses its body and, under `PPT`, gains the segment.
+    let psot = (tp.body.start - sot + if ppt { segment.len() } else { 0 }) as u32;
+    let sot = sot + if ppt { 0 } else { segment.len() };
+    out[sot + 6..sot + 10].copy_from_slice(&psot.to_be_bytes());
+    // `PLT`: marker, `Lplt`, `Zplt`, then one single-byte varint per packet.
+    let plt = sot
+        + 12
+        + out[sot + 12..]
+            .windows(2)
+            .position(|w| w == [0xFF, 0x58])
+            .unwrap();
+    for entry in &mut out[plt + 5..plt + 5 + spans.len()] {
+        assert_eq!(*entry, 1);
+        *entry = 0;
+    }
+    // `TLM`: marker, `Ltlm`, `Ztlm`, `Stlm`, then one entry of `ST` + `SP` bytes.
+    let tlm = out[..main_end]
+        .windows(2)
+        .position(|w| w == [0xFF, 0x55])
+        .unwrap();
+    let stlm = out[tlm + 5];
+    let (st, sp) = (
+        usize::from((stlm >> 4) & 3),
+        if stlm & 0x40 == 0 { 2 } else { 4 },
+    );
+    let entry = tlm + 6 + st;
+    if sp == 4 {
+        out[entry..entry + 4].copy_from_slice(&psot.to_be_bytes());
+    } else {
+        out[entry..entry + 2].copy_from_slice(&(psot as u16).to_be_bytes());
+    }
+    out
+}
+
+/// Packed packet headers (`PPM`/`PPT`) are a conforming Part 1 / Part 15 syntax this reader
+/// does not implement: it reads every packet header inline, and its bounds count a byte at
+/// least per packet. So such a stream is refused as unsupported by the index, the plans and
+/// the decoder, not reported as malformed for its zero-length `PLT` entries or truncated
+/// body. Its headers still parse, so `ndic inspect` can show them.
+#[test]
+fn packed_packet_headers_are_unsupported() {
+    use ndic_codestream::RangeIndex;
+    // 128 is the `u8` DC level, so every coefficient is zero and each packet is empty.
+    let samples = vec![128i32; 32 * 32];
+    let plane = CoeffPlane::new(&samples, 32, 32).unwrap();
+    let params = EncodeParams {
+        xy_levels: 2,
+        ..EncodeParams::default()
+    };
+    let stream = encode_image(&[plane], SampleType::U8, &params).expect("encode");
+    for ppt in [false, true] {
+        let packed = pack_headers(&stream, ppt);
+        let cs = Codestream::parse(&packed).expect("a packed-header stream parses");
+        assert!(cs.tile_parts[0].body.is_empty(), "ppt {ppt}");
+        assert_eq!(cs.tile_parts[0].plt, [0, 0, 0], "ppt {ppt}");
+        for message in [
+            cs.packet_index().unwrap_err().to_string(),
+            RangeIndex::region(&cs, (0, 0, 8, 8), 0)
+                .unwrap_err()
+                .to_string(),
+            cs.decode().unwrap_err().to_string(),
+            Codestream::parse_prefix(&packed)
+                .unwrap()
+                .decode_to_resolution(0)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert_eq!(
+                message, "unsupported: packed packet headers (PPM/PPT)",
+                "ppt {ppt}"
+            );
+        }
+    }
+}

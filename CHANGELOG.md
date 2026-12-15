@@ -30,7 +30,12 @@
   entries with that same order as it generates it, without collecting it
   first, and refuses a `PLT` entry of zero bytes, which no inline packet has:
   a region plan would otherwise skip that packet even though the entry count
-  and the total length still match. The planes, and the scratch of the
+  and the total length still match. Packet headers packed into `PPM` or `PPT`
+  segments, where an empty packet is zero bytes in the body, are refused as
+  `Error::Unsupported` by the index, the plans and the decoder alike. The
+  reader never read such headers: decoding such a stream failed before with a
+  misleading truncation error, and its index listed spans the reader could not
+  decode. The planes, and the scratch of the
   inverse wavelet (`ndic_htj2k::dwt::simd::inverse_53`, which allocates none
   at 0 levels), are reserved fallibly, so a valid plane larger than the target
   can allocate is an `Error::Unsupported`, not an abort: a 32768 × 32768 plane

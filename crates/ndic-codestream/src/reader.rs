@@ -125,6 +125,9 @@ pub struct Codestream<'a> {
     pub comment: Option<alloc::string::String>,
     /// Tile-part lengths from `TLM` (empty if absent).
     pub tlm: Vec<u32>,
+    /// Whether a `PPM` or `PPT` segment moved packet headers out of the tile
+    /// bodies. The stream still parses, but the index and the decoder refuse it.
+    packed_headers: bool,
     /// Offset of the first `SOT` (end of the main header).
     pub first_tile_offset: usize,
     /// Tile-parts in codestream order.
@@ -200,6 +203,7 @@ impl<'a> Codestream<'a> {
         let mut cap = None;
         let mut comment = None;
         let mut tlm = Vec::new();
+        let mut packed_headers = false;
 
         // ---- main header ----------------------------------------------
         loop {
@@ -230,7 +234,8 @@ impl<'a> Codestream<'a> {
                         message: "per-component COC/QCC overrides".into(),
                     });
                 }
-                _ => {} // skip unknown segments (PPM, CRG, ...)
+                markers::PPM => packed_headers = true,
+                _ => {} // skip unknown segments (CRG, ...)
             }
             pos = next;
         }
@@ -310,6 +315,7 @@ impl<'a> Codestream<'a> {
                 };
                 match marker {
                     markers::PLT => plt.extend(parse_plt(payload, pos)?),
+                    markers::PPT => packed_headers = true,
                     markers::COD | markers::QCD | markers::COC | markers::QCC => {
                         return Err(Error::Unsupported {
                             message: "tile-part coding-style overrides".into(),
@@ -361,6 +367,7 @@ impl<'a> Codestream<'a> {
             cap,
             comment,
             tlm,
+            packed_headers,
             first_tile_offset,
             tile_parts,
         })
@@ -409,6 +416,14 @@ impl<'a> Codestream<'a> {
                 message: "multiple quality layers".into(),
             });
         }
+        // Packet headers are read inline, and the index and decode bounds
+        // count at least the empty-packet byte per packet. Packed headers
+        // leave an empty packet zero bytes in the body.
+        if self.packed_headers {
+            return Err(Error::Unsupported {
+                message: "packed packet headers (PPM/PPT)".into(),
+            });
+        }
         Ok(())
     }
 
@@ -453,8 +468,9 @@ impl<'a> Codestream<'a> {
     /// header is decoded.
     ///
     /// # Errors
-    /// [`Error::Unsupported`] when the stream carries no `TLM`/`PLT`;
-    /// [`Error::Codestream`] when the index is inconsistent or lists a
+    /// [`Error::Unsupported`] when the stream carries no `TLM`/`PLT`, packs
+    /// its packet headers (`PPM`/`PPT`) or is otherwise outside the decoding
+    /// scope; [`Error::Codestream`] when the index is inconsistent or lists a
     /// zero-length packet.
     pub fn packet_index(&self) -> Result<Vec<PacketSpan>> {
         self.check_supported()?;
@@ -506,9 +522,10 @@ impl<'a> Codestream<'a> {
             let mut off = tp.body.start;
             for (&len, (comp, res, px, py)) in tp.plt.iter().zip(order.by_ref()) {
                 // An inline packet header is at least one byte (the
-                // empty-packet bit), so a zero entry is malformed even when
-                // the count and the total still match: a plan would skip its
-                // packet and fetch the next one's bytes in its place.
+                // empty-packet bit), and `check_supported` refuses packed
+                // ones, so a zero entry is malformed even when the count and
+                // the total still match: a plan would skip its packet and
+                // fetch the next one's bytes in its place.
                 if len == 0 {
                     return Err(err(off, "PLT lists a zero-length packet"));
                 }
@@ -577,7 +594,8 @@ impl<'a> Codestream<'a> {
             }
         };
 
-        // Every packet is at least one byte (the empty-packet bit). So the
+        // Every packet is at least one byte (the empty-packet bit of its
+        // inline header: `check_supported` refuses packed ones). So the
         // packets of resolutions `0..=max_res` are on hand, prefix or not, and
         // when the whole stream's extent is known its tile-parts declare a
         // byte at least for every packet. Both are checked before anything is
