@@ -3,7 +3,7 @@
 //!
 //! Supported scope: single tile anchored at the canvas origin, HT blocks,
 //! one quality layer, reversible 5/3, maximal or explicit precincts under
-//! any of the five progression orders. Decoding takes unsigned components of
+//! any of the five progression orders, as `COD` names it (no `POC`). Decoding takes unsigned components of
 //! up to 31 bits (the samples decode to `i32`); the packet index takes any
 //! depth. Multi-component streams decode independently, with the reversible
 //! colour transform (RCT) inverted when `COD` signals it.
@@ -128,6 +128,9 @@ pub struct Codestream<'a> {
     /// Whether a `PPM` or `PPT` segment moved packet headers out of the tile
     /// bodies. The stream still parses, but the index and the decoder refuse it.
     packed_headers: bool,
+    /// Whether a `POC` segment reorders the packets against `COD`'s progression. The stream
+    /// still parses, but the index and the decoder, which visit `COD`'s order, refuse it.
+    progression_changes: bool,
     /// Offset of the first `SOT` (end of the main header).
     pub first_tile_offset: usize,
     /// Tile-parts in codestream order.
@@ -204,6 +207,7 @@ impl<'a> Codestream<'a> {
         let mut comment = None;
         let mut tlm = Vec::new();
         let mut packed_headers = false;
+        let mut progression_changes = false;
 
         // ---- main header ----------------------------------------------
         loop {
@@ -235,6 +239,7 @@ impl<'a> Codestream<'a> {
                     });
                 }
                 markers::PPM => packed_headers = true,
+                markers::POC => progression_changes = true,
                 _ => {} // skip unknown segments (CRG, ...)
             }
             pos = next;
@@ -316,6 +321,7 @@ impl<'a> Codestream<'a> {
                 match marker {
                     markers::PLT => plt.extend(parse_plt(payload, pos)?),
                     markers::PPT => packed_headers = true,
+                    markers::POC => progression_changes = true,
                     markers::COD | markers::QCD | markers::COC | markers::QCC => {
                         return Err(Error::Unsupported {
                             message: "tile-part coding-style overrides".into(),
@@ -368,6 +374,7 @@ impl<'a> Codestream<'a> {
             comment,
             tlm,
             packed_headers,
+            progression_changes,
             first_tile_offset,
             tile_parts,
         })
@@ -422,6 +429,13 @@ impl<'a> Codestream<'a> {
         if self.packed_headers {
             return Err(Error::Unsupported {
                 message: "packed packet headers (PPM/PPT)".into(),
+            });
+        }
+        // Packets are visited in `COD`'s progression only; under a `POC` that order would
+        // map each packet to the wrong precinct and decode wrong samples without an error.
+        if self.progression_changes {
+            return Err(Error::Unsupported {
+                message: "progression order changes (POC)".into(),
             });
         }
         Ok(())

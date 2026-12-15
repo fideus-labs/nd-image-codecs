@@ -35,7 +35,10 @@
   `Error::Unsupported` by the index, the plans and the decoder alike. The
   reader never read such headers: decoding such a stream failed before with a
   misleading truncation error, and its index listed spans the reader could not
-  decode. The planes, and the scratch of the
+  decode. A progression order change (`POC`), in the main header or a
+  tile-part header, is refused the same way: the reader visits packets only in
+  the order `COD` names, so it mapped a reordered stream's packets to the wrong
+  precincts and decoded wrong samples without an error. The planes, and the scratch of the
   inverse wavelet (`ndic_htj2k::dwt::simd::inverse_53`, which allocates none
   at 0 levels), are reserved fallibly, so a valid plane larger than the target
   can allocate is an `Error::Unsupported`, not an abort: a 32768 × 32768 plane
