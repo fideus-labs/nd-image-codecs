@@ -39,7 +39,11 @@
   The Python and TypeScript additions are keyword-only or optional and break
   nothing. `ndic series --validate-codec` now validates an `htj2k` object as
   the codec does when an array is opened, so it also refuses an `xy_levels`
-  above 32 and an unknown `progression`, which it used to echo back.
+  above 32 and an unknown `progression`, which it used to echo back. Likewise
+  `ndic_codestream::encode_image` and `ndic compress --levels` refuse more than
+  32 decomposition levels with `Error::InvalidArgument`, with or without
+  precincts; they used to write a `COD` that every reader, `ndic inspect`
+  included, rejects.
 
   Array metadata that carries `precincts` is refused by the Rust and Python
   codecs of 0.3 and earlier, which reject unknown members as the specification

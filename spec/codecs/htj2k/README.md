@@ -129,7 +129,12 @@ is `true`.
 
 Smaller precincts mean more packets. Each packet costs at least one header
 byte and one `PLT` byte, and a precinct that shrinks the code-block (64 × 64 in
-the reference implementation) costs coding efficiency as well.
+the reference implementation) costs coding efficiency as well. The reference
+encoder writes each plane as one tile-part, whose 256 `PLT` segments hold at
+most 16,639,744 packet lengths. With `index` set it therefore refuses, before
+coding, a plane whose precincts give more packets than that. Only precincts
+of one or two samples a side, on a plane of many millions of samples,
+come near it.
 
 ### Other tools' conventions
 

@@ -19,6 +19,9 @@ from typing import Any
 #: The largest precinct side, in samples: ``PPx`` and ``PPy`` are four-bit exponents.
 MAX_PRECINCT_SIDE = 1 << 15
 
+#: The most decomposition levels a ``COD`` can declare (T.800 ``SPcod``).
+MAX_XY_LEVELS = 32
+
 
 def _is_int(value: Any) -> bool:
     # `Integral` takes NumPy integers as well as `int`. `bool` is an `int` in Python, and
@@ -47,11 +50,17 @@ def check_precincts(
     Raises
     ------
     ValueError
-        For a value that is not a list of pairs of integers, an empty list,
+        For an ``xy_levels`` that is not an integer from 0 to 32, which is
+        checked first, so the per-resolution checks run at most 33 times; and
+        for a value that is not a list of pairs of integers, an empty list,
         more than ``xy_levels + 1`` entries, a side that is not a power of two
         from 1 to 32768, or a side of 1 that applies above resolution 0,
         directly or through the repeat rule.
     """
+    # A plain configuration object does not check its own levels, and the loop below runs once
+    # per resolution: neither a fraction nor a huge count may reach it.
+    if not (_is_int(xy_levels) and 0 <= xy_levels <= MAX_XY_LEVELS):
+        raise ValueError(f"xy_levels must be an integer in 0..={MAX_XY_LEVELS}, got {xy_levels!r}")
     if not isinstance(precincts, (list, tuple)):
         raise ValueError(f"precincts must be a list of [width, height] pairs, got {precincts!r}")
     if not precincts:

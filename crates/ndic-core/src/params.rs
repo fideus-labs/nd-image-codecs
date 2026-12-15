@@ -100,6 +100,9 @@ impl Default for EncodeParams {
 /// The largest precinct side, in samples: `PPx` and `PPy` are four-bit exponents.
 pub const MAX_PRECINCT_SIDE: u32 = 1 << 15;
 
+/// The most decomposition levels a `COD` can declare (T.800 `SPcod`).
+pub const MAX_XY_LEVELS: u8 = 32;
+
 /// Checks a list of precinct sizes against `xy_levels` and returns the `(PPx, PPy)` exponents
 /// of each resolution, coarsest first, as `COD` carries them.
 ///
@@ -109,15 +112,26 @@ pub const MAX_PRECINCT_SIDE: u32 = 1 << 15;
 /// and yields an empty result; otherwise the result has exactly `xy_levels + 1` pairs.
 ///
 /// This is the one statement of the rules: the codestream writer, the `htj2k` codec
-/// configuration and the `codec_series` builder all call it.
+/// configuration and the `codec_series` builder all call it. The writer calls it for every
+/// stream, with or without precincts, so the level bound below is what keeps it from writing a
+/// `COD` no reader accepts.
 ///
 /// # Errors
-/// [`Error::InvalidArgument`], naming the entry and its value, when
+/// [`Error::InvalidArgument`] when `xy_levels` exceeds [`MAX_XY_LEVELS`], whatever the list,
+/// and, naming the entry and its value, when
 /// - the list has more than `xy_levels + 1` entries;
 /// - a side is 0, is not a power of two, or exceeds [`MAX_PRECINCT_SIDE`];
 /// - a side of 1 applies above resolution 0, given directly or through the repeat rule
 ///   (T.800 requires `PPx, PPy >= 1` there, because a subband's precinct is half the size).
 pub fn precinct_exponents(sizes: &[[u32; 2]], xy_levels: u8) -> Result<AllocVec<(u8, u8)>> {
+    // First, so that a list never expands to more resolutions than a `COD` can carry.
+    if xy_levels > MAX_XY_LEVELS {
+        return Err(Error::InvalidArgument {
+            message: format!(
+                "xy_levels must be an integer in 0..={MAX_XY_LEVELS}, got {xy_levels}"
+            ),
+        });
+    }
     let Some(last) = sizes.len().checked_sub(1) else {
         return Ok(AllocVec::new());
     };
@@ -255,6 +269,20 @@ mod tests {
             refusal(&[[1, 1]], 5),
             "precincts[0] = [1, 1] applies to resolution 1 (the last entry repeats for every \
              finer resolution): a side of 1 is allowed only at resolution 0"
+        );
+    }
+
+    #[test]
+    fn more_levels_than_cod_can_carry_are_refused_whatever_the_list() {
+        // 32 levels is the bound, and a one-entry list expands to its 33 resolutions.
+        assert_eq!(precinct_exponents(&[[256, 256]], 32).unwrap(), [(8, 8); 33]);
+        let message = "xy_levels must be an integer in 0..=32, got 33";
+        assert_eq!(refusal(&[], 33), message, "no precincts");
+        assert_eq!(refusal(&[[256, 256]], 33), message, "one entry");
+        assert_eq!(refusal(&[[256, 256]; 34], 33), message, "a full list");
+        assert_eq!(
+            refusal(&[[256, 256]], u8::MAX),
+            "xy_levels must be an integer in 0..=32, got 255"
         );
     }
 
