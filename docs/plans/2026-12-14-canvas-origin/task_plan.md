@@ -4,8 +4,25 @@
 
 `ndic-codestream` decodes single-tile Part 1 / Part 15 HT codestreams whose image origin
 (`XOsiz`, `YOsiz`) is not zero, at full and reduced resolution and through the range and region
-plans, with exactly the samples OpenJPH gives, for origins of every parity. Closes
+plans, with exactly the samples OpenJPH gives, for origins of every parity and for every
+tile-grid origin (`XTOsiz`, `YTOsiz`) that `SIZ` allows. Several tiles stay
+`Error::Unsupported`. Closes
 [issue #36](https://github.com/fideus-labs/nd-image-codecs/issues/36).
+
+## Plan Review
+
+Reviewed at the plan gate on 2026-12-15. Decisions 2, 3 and 4 (the breaking geometry
+signatures, the committed OpenJPH fixtures, the image-relative `rect`) are approved as planned.
+Decision 1 is revised: a single-tile stream is accepted with **any** tile-grid origin that `SIZ`
+allows, not only (0, 0) and the image origin. This replaces the task's original wording, which
+kept other tile-grid origins rejected.
+
+What changed in this file for that revision: the goal sentence, the measurement in Context,
+the first paragraph of Design, "Supported `SIZ`", the guard, the `ndic inspect` line and the
+`canvas_origin.rs` items of Phase 4, the tile-grid items and the fixture check of Phase 5, the
+documentation and pull-request items, A3, A6 and A14, three risks, Key Questions, Open
+Questions and the decision table. The transform, the geometry, the encoder decision, the
+fixtures and the benchmark are as approved.
 
 ## Next Step
 
@@ -14,7 +31,8 @@ Phase 2, first item: add the scalar `forward_53_at` and `inverse_53_at` to
 
 ## Current Phase
 
-Phase 2 (Phase 1, discovery and this plan, is complete)
+Phase 2 (Phase 1, discovery and this plan, is complete; the plan is approved with the revision
+above)
 
 ## Context
 
@@ -36,10 +54,21 @@ lifting written from the rules below matches OpenJPH's reduced output bit-exactl
 OpenJPH's packet bytes are identical when the origin moves by a multiple of `2^(N + 15)` and
 differ one sample further, which is what the `SIZ` patch test of Phase 4 relies on.
 
+Measured for the revision, same OpenJPH: 46 single-tile streams in 9 groups, each group one
+image and one set of options compressed with several `-tile_offset` values, are byte-identical
+within a group outside the four tile-grid fields of `SIZ` (`XTsiz`, `YTsiz`, `XTOsiz`,
+`YTOsiz`). The groups cover the default order, explicit precincts with small blocks under all
+five progression orders, and three components at an origin that straddles 2^15 under RPCL, PCRL
+and CPRL. `ojph_expand` decodes a stream whose tile-grid origin was patched from (0, 0) to
+(4, 2) to the same image. findings.md has the list.
+
 ## Design
 
 The image area is `[x0, x1) x [y0, y1) = [XOsiz, Xsiz) x [YOsiz, Ysiz)`. With one tile and no
-subsampling it is also the tile and every tile-component. `N` is the `COD` level count.
+subsampling it is also the tile and every tile-component, wherever the tile grid starts: the
+tile is `[max(XTOsiz, XOsiz), min(XTOsiz + XTsiz, Xsiz))`, `SIZ` requires `XTOsiz <= XOsiz`, and
+one tile means `XTOsiz + XTsiz >= Xsiz`. The tile-grid origin and the tile size therefore enter
+no formula below. `N` is the `COD` level count.
 
 | Object | Extent | T.800 |
 | --- | --- | --- |
@@ -84,11 +113,29 @@ holds as many samples as the region has even coordinates.
 
 ### Supported `SIZ`
 
-One tile (`tile_grid() == (1, 1)`), any `XOsiz`, `YOsiz`, and a tile-grid origin
-(`XTOsiz`, `YTOsiz`) that is (0, 0), as OpenJPH writes, or equal to the image origin, as the
-construction of the issue writes. Anything else stays `Error::Unsupported`, with one message for
-multiple tiles and one for the tile-grid origin, both containing the word "tile" (the corpus
-test reads it).
+One tile (`tile_grid() == (1, 1)`), any `XOsiz`, `YOsiz`, and any tile-grid origin
+(`XTOsiz`, `YTOsiz`) and tile size that `SIZ` allows. The whole guard is
+`tile_grid() != (1, 1)`.
+
+| `SIZ` | Result | Where |
+| --- | --- | --- |
+| One tile, `0 <= XTOsiz <= XOsiz`, `0 <= YTOsiz <= YOsiz`, any tile size that keeps one tile | Decodes | `check_supported` lets it through |
+| Several tiles, at any origin | `Error::Unsupported`, message `multi-tile codestreams (AxB tiles)` | `check_supported`; the word "tile" is what the corpus test reads |
+| `XTOsiz > XOsiz` or `YTOsiz > YOsiz` | `Error::Codestream`, "SIZ tile origin past the canvas origin" | `Siz::parse`, already there and not changed |
+
+"That `SIZ` allows" is read as the rules `Siz::parse` already enforces (it cites T.800 A.5.1)
+and OpenJPH enforces too (`param_siz::check_validity`): the tile-grid origin is not past the
+image origin, the tile size is not zero, the image is not empty. Rejecting a tile-grid origin
+past the image origin does not narrow the scope the review asked for: such a stream is not a
+valid codestream, both OpenJPH tools refuse it, and with it the tile would no longer be the
+image area. The fourth rule, that the first tile holds an image sample
+(`XTOsiz + XTsiz > XOsiz`), follows from the other three when there is one tile, so no check is
+added.
+
+Nothing in the reader may compute `XTOsiz + XTsiz` in `u32`: it wraps when the tile size is near
+2^32, which its 32-bit field can hold. `tile_grid()` subtracts instead and is kept as it is.
+OpenJPH's own check wraps there and refuses such a stream (measured), so that one shape is
+tested against our decode of the unpatched stream and not against OpenJPH.
 
 ## Phases
 
@@ -160,8 +207,11 @@ test reads it).
 
 ### Phase 4: Reader, range plans, CLI
 
-- [ ] `reader.rs` `check_supported`: the guard of "Supported `SIZ`" above, two messages.
-- [ ] `reader.rs`: a public `Codestream::canvas()`; `decode_to_resolution` uses it for the
+- [ ] `reader.rs` `check_supported`: the guard of "Supported `SIZ`" above. The four origin
+      comparisons go; `tile_grid() != (1, 1)` stays, with the message
+      `multi-tile codestreams (AxB tiles)`. `Siz::parse` is not edited.
+- [ ] `reader.rs`: a public `Codestream::canvas()`, built from `XOsiz`, `YOsiz`, `Xsiz` and
+      `Ysiz` and from no tile-grid field; `decode_to_resolution` uses it for the
       plane size, the bands, the precinct grid (absolute index = first + position), the output
       region and its origin, and calls `dwt::simd::inverse_53_at`. An empty output resolution
       returns `Decoded` with its zero width or height and empty planes, as OpenJPH writes a
@@ -171,14 +221,30 @@ test reads it).
       and never picks an empty resolution. `region`: `rect` is relative to the image's first
       sample; resolution extents and the precinct hit test use absolute coordinates. Plans for
       origin (0, 0) stay byte-identical.
-- [ ] `crates/ndic-cli/src/commands.rs`: `ndic inspect` prints the origin when it is not zero.
+- [ ] `crates/ndic-cli/src/commands.rs`: `ndic inspect` prints the image origin and the
+      tile-grid origin when either is not zero (they can now differ).
 - [ ] New `crates/ndic-codestream/tests/canvas_origin.rs`, no OpenJPH needed. Our writer's
       streams (all five progression orders; 190x121 with 4 levels; 140000x2, which has several
-      precincts) get their `SIZ` patched to an origin that is a multiple of `2^(N + 15)`, in
-      both accepted tile-grid shapes. The moved stream must give the same decode, the same
-      `packet_index`, the same thumbnail plans and prefix decodes, and the same `region` plan
-      as the original. Also: a tile-grid origin strictly between 0 and the image origin and a
-      two-tile `SIZ` are `Error::Unsupported`.
+      precincts) get their `SIZ` patched to an image origin `(ox, oy)` that is a non-zero
+      multiple of `2^(N + 15)` in each axis. Each moved stream is written with these tile
+      grids, all of one tile:
+
+      | Tile-grid origin | Tile size |
+      | --- | --- |
+      | (0, 0), OpenJPH's default | `Xsiz` x `Ysiz` |
+      | `(ox, oy)`, as the construction of the issue writes | the image size |
+      | (1, `oy` - 1), strictly between in both axes | `Xsiz - XTOsiz` x `Ysiz - YTOsiz`, the smallest single tile |
+      | (`ox`, 0) and (0, `oy`), mixed per axis | the smallest single tile |
+      | (1, `oy` - 1) | `u32::MAX` x `u32::MAX` |
+
+      Every one must give the same decode, the same `packet_index`, the same thumbnail plans
+      and prefix decodes, and the same `region` plan as the original stream.
+- [ ] Same file, the rejections. Several tiles: the smallest single tile made one sample
+      narrower (2x1 tiles), then one sample shorter (1x2), at tile-grid origin (0, 0) and at
+      (1, `oy` - 1), parse and then return `Error::Unsupported` from `decode` and from
+      `packet_index`, with "tile" in the message. Invalid `SIZ`: `XTOsiz = ox + 1`, and
+      `YTOsiz = oy + 1`, fail in `Codestream::parse` with `Error::Codestream`, not
+      `Error::Unsupported`.
 - [ ] Unit tests in `range.rs`: decoded sizes of thumbnail plans at an odd origin; the region
       hit test at an odd origin against a brute-force list of precincts.
 - [ ] `tests/malformed.rs` passes unchanged (its byte mutations now reach the new geometry).
@@ -197,13 +263,28 @@ test reads it).
       and 5 levels; 8 and 16 bit; `-block_size {16,8}` with `-precincts {32,32},{64,32}`;
       LRCP, RLCP, RPCL, PCRL, CPRL; an origin that straddles 2^15 ((32760, 32765)) under RPCL,
       PCRL and CPRL, once with three components; the shapes 1x21 at (5, 0), 37x1 at (0, 7),
-      1x1 at (1, 1), (3, 3) and (2, 2), 2x2 at (1, 1); and `-tile_offset` equal to the image
-      offset.
+      1x1 at (1, 1), (3, 3) and (2, 2), 2x2 at (1, 1).
+- [ ] Same test, tile-grid origins, each of one tile and each decoding bit-exactly with the
+      image origin and the tile-grid origin reported as written:
+
+      | Image | `-image_offset` | `-tile_offset` | Other options |
+      | --- | --- | --- | --- |
+      | 37x21, 3 levels | `{5,3}` | `{2,1}` (the case of the review) | none |
+      | 37x21, 3 levels | `{5,3}` | `{5,3}`, `{5,0}`, `{0,3}` | none |
+      | 37x21, 3 levels | `{5,3}` | `{2,1}` | `-tile_size {40,23}`, the smallest single tile |
+      | 200x150, 4 levels | `{13,6}` | `{7,6}` | `-block_size {16,8}`, `-precincts {32,32},{64,32}`, RPCL |
+      | 40x24, 3 components, 2 levels | `{32760,32765}` | `{32759,1}` | CPRL, maximal precincts (two per axis at the top resolution) |
+
+      Each is also compared with the stream the same command writes without `-tile_offset`
+      and `-tile_size`: the two files must differ only inside the four tile-grid fields of
+      `SIZ`. That is the measured fact the fixture check below stands on.
 - [ ] Same test: for a subset that includes the odd, the precinct, the straddling and the
-      empty-resolution cases, `decode_to_resolution(r)` equals `ojph_expand -skip_res` in size
-      and samples at every `r`.
-- [ ] Same test: `-tile_offset {2,1}` with `-image_offset {5,3}`, and `-tile_size {16,16}`,
-      are `Error::Unsupported`.
+      empty-resolution cases, and `-image_offset {5,3}` with `-tile_offset {2,1}`,
+      `decode_to_resolution(r)` equals `ojph_expand -skip_res` in size and samples at every `r`.
+- [ ] Same test, several tiles stay rejected: `-image_offset {5,3}` with `-tile_size {16,16}`
+      (3x2 tiles), and `-image_offset {5,3} -tile_offset {2,1} -tile_size {39,23}` (2x1 tiles,
+      one sample short of a single tile), parse and then return `Error::Unsupported` from
+      `decode`, with "tile" in the message.
 - [ ] The test prints how many streams it verified. Run it with `--nocapture` and keep the
       output: no `skipping:` line, the count, and the OpenJPH commit, for progress.md and the PR.
 - [ ] Commit three OpenJPH-made streams of about 1 KB under `fixtures/codestreams/`, each with a
@@ -212,6 +293,13 @@ test reads it).
       blocks; a straddling origin under PCRL. `tests/fixtures.rs` decodes them to the closed
       form and checks every reduced resolution against a pyramid built with the scalar
       `forward_53_at` / `inverse_53_at`. This is what CI runs, since CI has no OpenJPH.
+- [ ] `tests/fixtures.rs`, the tile-grid origin at an odd image origin, in CI: the odd-origin
+      fixture is the 37x21 image at `-image_offset {5,3}`. Its four tile-grid fields are
+      rewritten in memory to every tile-grid origin `SIZ` allows, `0..=5` by `0..=3`, with the
+      smallest single tile. Each of the 24 streams must decode to the samples of the committed
+      file at every resolution. (2, 1) is the case of the review. No fourth fixture is
+      committed: the interop test above shows that such a rewrite is what OpenJPH itself
+      writes.
 - **Status:** pending
 
 ### Phase 6: Benchmark, documentation, gates
@@ -222,7 +310,8 @@ test reads it).
 - [ ] `scripts/bench-ab.sh --filter htj2k/` and `--filter transform/`: no regression on the
       existing rows. Quote only numbers from that one run.
 - [ ] Docs: `docs/architecture/codestream.md` (a section on the decoding scope and the canvas
-      origin: what is accepted, what is rejected, that the writer emits origin 0);
+      origin: one tile at any image origin and any tile-grid origin `SIZ` allows is accepted,
+      several tiles are rejected, the writer emits origin 0 for both);
       `docs/architecture/range-access.md` (`rect` is image-relative; reduced sizes follow the
       `ceil` extents; chunk plans describe planes at the origin);
       `docs/architecture/wavelet-transform.md` (parity by absolute coordinate, the `_at` entry
@@ -247,7 +336,9 @@ test reads it).
       with a `BREAKING CHANGE:` footer naming `ndic_codestream::geometry`. The transform is
       `feat(htj2k): 5/3 transform at an arbitrary canvas origin`.
 - [ ] The pull request says `Closes #36`, says that the OpenJPH interop test ran (commit of
-      OpenJPH, number of streams, no skip), and lists what stays unsupported.
+      OpenJPH, number of streams, no skip), and lists what stays unsupported. It also says
+      that a single tile is accepted at any tile-grid origin, which is wider than the task's
+      first wording, and that this was decided at the plan review.
 - **Status:** pending
 
 ## Acceptance Criteria
@@ -257,16 +348,24 @@ test reads it).
       bit-exactly at full resolution.
 - [ ] A2. For the stated subset, `decode_to_resolution(r)` equals `ojph_expand -skip_res` in
       size and samples at every `r`, including a resolution of zero width.
-- [ ] A3. A stream with several tiles, and a stream whose tile-grid origin is neither (0, 0)
-      nor the image origin, return `Error::Unsupported` with a message that names tiles. A
-      stream whose tile-grid origin equals its image origin decodes.
+- [ ] A3. Tile grid. (a) A single-tile stream decodes whatever its tile-grid origin:
+      `ojph_compress -image_offset {5,3} -tile_offset {2,1}` decodes bit-exactly at full and at
+      every reduced resolution, and the other rows of the Phase 5 tile-grid table (equal to
+      the image origin, mixed per axis, the smallest single tile, with precincts, straddling
+      2^15) decode bit-exactly at full resolution. (b) A stream with several tiles returns
+      `Error::Unsupported` with "tile" in the message: `-tile_size {16,16}` and the 2x1 case in
+      the interop test, the two-tile `SIZ` patches in `canvas_origin.rs`. (c) A tile-grid
+      origin past the image origin is still `Error::Codestream`. (d) Without OpenJPH, in CI:
+      the 24 rewritten tile-grid origins of the odd-origin fixture decode to the samples of the
+      committed file.
 - [ ] A4. The geometry tests of Phase 3 pass without OpenJPH: brute-force agreement for bands,
       code-blocks, precincts and all five packet orders at random origins.
 - [ ] A5. The transform tests of Phase 2 pass without OpenJPH: the scalar pair round-trips at
       every parity, the SIMD lane equals the scalar one bit-exactly, and both equal the
       existing functions at origin (0, 0).
 - [ ] A6. A stream moved by a `SIZ` patch gives the same decode, packet index, thumbnail plans,
-      prefix decodes and region plan as the original (Phase 4).
+      prefix decodes and region plan as the original, for every row of the Phase 4 tile-grid
+      table, the tile size of `u32::MAX` included.
 - [ ] A7. The three committed OpenJPH fixtures decode to their closed form at full resolution
       and to the reference pyramid at every reduced resolution, in CI, without OpenJPH.
 - [ ] A8. Zero-origin behaviour is unchanged: `tests/fixtures.rs` byte-stability and the
@@ -284,7 +383,8 @@ test reads it).
       docs/architecture` lists only statements that are still true).
 - [ ] A13. No Part 2 marker is read or written, no error enum is added, every new fallible
       function returns `ndic_core::Result`.
-- [ ] A14. The pull request says `Closes #36` and reports that the interop test ran.
+- [ ] A14. The pull request says `Closes #36`, reports that the interop test ran, and states
+      the tile-grid scope: one tile at any tile-grid origin, several tiles unsupported.
 
 ## Risks
 
@@ -297,6 +397,9 @@ test reads it).
 | `wasm32`: 32-bit `usize` and coordinates near 2^32 | Halving with `div_ceil(2)`, positions in `u64` as `packet_sequence` already does, and the `wasm32` check in the gates. |
 | A byte-mutated `XOsiz` now decodes with packets that do not fit | `tests/malformed.rs` already mutates those bytes; it must still pass. No index may be derived from packet data without a bound, as today. |
 | API break in `ndic_codestream::geometry` | Declared in the commit footer. The module is used only by the reader and the writer in this repository. |
+| The tile-grid origin leaks into a formula after all | Measured not to in OpenJPH (46 streams, byte-identical outside the tile-grid fields). The geometry is given the image area only, never `XTOsiz`, `YTOsiz`, `XTsiz` or `YTsiz`: `Canvas` is built from `XOsiz`, `YOsiz`, `Xsiz`, `Ysiz`. The Phase 4 table and the 24 rewrites of Phase 5 would catch a leak. |
+| `XTOsiz + XTsiz` wraps in `u32` and panics in a debug build | No code computes it; `tile_grid()` subtracts. The `u32::MAX` tile-size row of Phase 4 runs in the debug test profile. |
+| A wider guard lets a hostile `SIZ` further in | The reader reads the tile-grid fields in `tile_grid()` and nowhere else, and a single tile of any size at tile-grid origin (0, 0) is accepted today. `Siz::parse` still rejects a tile-grid origin past the image origin. `tests/malformed.rs` mutates every byte of `SIZ`, one at a time. |
 
 Known limits that remain, to be written in the docs: several tiles (issue #37), component
 subsampling, irreversible streams, PCRL / CPRL with explicit precincts, and chunk-level
@@ -311,22 +414,39 @@ alone, but that pull request would not close the issue.
 
 ## Key Questions
 
+All four were answered at the plan gate on 2026-12-15.
+
 1. Should a single-tile stream with any valid tile-grid origin be accepted, instead of only
-   (0, 0) and the image origin? Planned: only those two, as the task asks. For one tile the
-   tile-grid origin enters no formula, so widening it later is a change of the guard alone.
-2. Is the breaking signature change in `ndic_codestream::geometry` acceptable? Planned: yes,
-   declared with `!` and a footer. The alternative, keeping `(width, height)` wrappers, keeps
-   alive the exact misuse the issue reports.
-3. May OpenJPH-made streams be committed as fixtures? They are the first fixtures our own
-   writer cannot regenerate. Planned: yes, three of about 1 KB with their provenance, because
-   CI has no OpenJPH.
-4. Should `region`'s `rect` be image-relative or on the reference grid? Planned:
-   image-relative, which leaves every existing plan unchanged.
+   (0, 0) and the image origin? **Revised by the reviewer: yes, any.** With one tile it enters
+   no formula, OpenJPH decodes such streams, and the restriction bought nothing. Several tiles
+   stay `Error::Unsupported`.
+2. Is the breaking signature change in `ndic_codestream::geometry` acceptable? **Approved as
+   planned:** yes, declared with `!` and a footer.
+3. May OpenJPH-made streams be committed as fixtures? **Approved as planned:** three of about
+   1 KB with their provenance, because CI has no OpenJPH.
+4. Should `region`'s `rect` be image-relative or on the reference grid? **Approved as
+   planned:** image-relative, which leaves every existing plan unchanged.
+
+## Open Questions
+
+None. I agree with the revision: the measurement made for it (Context) confirms the reviewer's
+reason. Two things in this revision go beyond the four items the review named. Both follow from
+it and are stated here so they are not silent:
+
+- **A tile-grid origin past the image origin stays an error**, `Error::Codestream` from
+  `Siz::parse`. "Any tile-grid origin that `SIZ` allows" does not include it, OpenJPH refuses
+  it too, and the code that rejects it is not touched. If it should instead be tolerated, that
+  is a change to the parser and a separate decision.
+- **One test was added for CI**: the 24 in-memory rewrites of the odd-origin fixture (Phase 5).
+  The case the review names, `-image_offset {5,3}` with `-tile_offset {2,1}`, is otherwise
+  checked only by the interop test, which CI skips. It needs no new fixture and can be dropped
+  without touching anything else.
 
 ## Decisions Made
 
 | Decision | Rationale |
 | --- | --- |
+| A single tile is accepted at any tile-grid origin `SIZ` allows; the guard is `tile_grid() != (1, 1)` alone | Plan gate, 2026-12-15. The tile-grid origin enters no formula for one tile (measured), so one message, for several tiles, is all that is left |
 | No encoder support for a non-zero origin | No test needs it; it is not a few lines; nothing here would call it (Design, point 4) |
 | New transform functions beside the old ones, not a generalisation of them | The untouched code is the proof that the zero-origin path did not move |
 | Scalar `forward_53_at` is public although only tests call it | It is the reference for the reduced-resolution tests in `ndic-codestream`, as `forward_53` already is |
