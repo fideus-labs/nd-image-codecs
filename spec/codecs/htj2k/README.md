@@ -74,10 +74,15 @@ Here resolution 0 is partitioned into 128 × 128 precincts and resolutions 1 to
 A JPEG 2000 precinct is a rectangle of one resolution. The code-blocks inside
 it, across that resolution's subbands, travel in one packet. With `precincts`
 absent an encoder uses the maximal partition, 2^15 × 2^15 at every resolution,
-so a resolution of a chunk-sized plane is a single packet, and a reader that
-wants a region of the plane fetches the whole resolution. With `precincts` set,
-a resolution is split into packets a reader can fetch separately: only those
-of the precincts its region touches.
+so a resolution no more than 32768 samples a side is a single packet, and a
+reader that wants a region of the plane fetches the whole resolution. A wider or
+taller resolution is split into several maximal precincts. With `precincts`
+set, every resolution is split into packets. In both cases a reader can fetch
+the packets separately: only those of the precincts its region touches. The
+wavelet synthesis of a sample at the region's edge also reads coefficients
+just across a precinct boundary, so a reader that needs exact edge samples
+widens the region by that margin before it selects precincts; see
+[Range access](https://github.com/fideus-labs/nd-image-codecs/blob/main/docs/architecture/range-access.md#precincts-measured-guidance-for-region-plans).
 
 The value is an array of `[width, height]` pairs.
 
@@ -145,10 +150,14 @@ plane is stored without coding it. Otherwise only coding shows it. The codec
 also stores a plane without coding it when its packets are so many that their
 minimum bytes, one each and two with `index`, reach the plane's sample bytes
 (the `SOC` and `EOC` markers of the codestream match the stored plane's
-four-byte header). Only precincts of one or two samples a side come near
-either bound, and the first only on a plane of many millions of samples. A
-plane stored this way is held to the sample range coding it would accept, so
-every resolution of it reads back.
+four-byte header). Both bounds are on the packet count: the precincts of
+every resolution, each about the resolution's area over the precinct's, summed.
+The first therefore depends on the plane's size as well as on the precincts: a
+16384 × 16384 plane at `xy_levels` 0 with 4 × 4 precincts has 16,777,216
+packets, and with `index` set it is stored. The second needs at least a packet for
+every two sample bytes, which only precincts of one or two samples a side
+give. A plane stored this way is held to the sample range coding it would
+accept, so every resolution of it reads back.
 
 ### Other tools' conventions
 

@@ -69,10 +69,10 @@ Builder behavior (full spec:
 
 ### Precincts, for stores read by region
 
-By default each resolution of an nd-lift-ht plane is one packet, which is what
-thumbnails and whole-chunk reads want. A client that fetches a viewport of a
-plane by byte range wants each resolution cut into rectangles it can fetch one
-by one. Those are **precincts**, and the builder's `precincts` option sets
+By default each resolution of an nd-lift-ht plane up to 32768 samples a side is
+one packet, which is what thumbnails and whole-chunk reads want. A client that
+fetches a viewport of a plane by byte range wants each resolution cut into
+rectangles it can fetch one by one. Those are **precincts**, and the builder's `precincts` option sets
 their size:
 
 ```python
