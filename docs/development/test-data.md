@@ -13,6 +13,9 @@ Hand-constructed, byte-stable, < 100 KB total:
 
 - `tiny-*.j2c` / `tiny-*.jph` — minimal HT codestreams (single block, known markers)
   used by parser unit tests; each has a `.md` sibling describing every byte region.
+- `ojph-*.j2c` — small three-component streams that OpenJPH encoded with explicit
+  precincts in `PCRL` and `CPRL`, which decode in every CI run (see Tier 2). Their
+  `.md` siblings give the image, the `ojph_compress` command and the byte regions.
 - Synthetic raw planes/volumes with closed-form wavelet/lifting answers (impulse,
   ramp, DC) for the 2D DWT and the `nd_lift` kinds.
 - **ZFP stream pins** (`fixtures/zfp/`) — FNV-1a checksums of `nd_zfp`
@@ -38,7 +41,11 @@ Hand-constructed, byte-stable, < 100 KB total:
   OpenJPH CLI direction lives in
   `crates/ndic-codestream/tests/openjph_interop.rs`, which needs a local
   OpenJPH build (`scripts/ht-differential.sh` produces one) and **skips when the
-  tools are absent — including in CI**, so it is a local-only check today. The C
+  tools are absent — including in CI**, so it is a local-only check today. Two
+  of the streams it has OpenJPH write, multi-component `PCRL` and `CPRL` with
+  precincts, are committed as `ojph-*` fixtures and do decode in CI: they are
+  the orders in which the reader's packet sequence could agree with our own
+  writer and still be wrong. The C
   ZFP library is not exercised here at all; `zfp-rs` verifies itself against
   `zfp-sys` and upstream's checksums in its own CI.
 

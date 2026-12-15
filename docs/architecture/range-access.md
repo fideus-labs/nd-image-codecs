@@ -176,6 +176,16 @@ entries: 0.02 % for 256×256 and about 0.07 % for 128×128.
   Go down to `128x128` for viewports well under 256 samples. Below twice the
   code-block, which is `128x128` for the default 64×64 blocks, the stream
   itself grows: about 1.2 % at `64x64` here.
+- **Tiny precincts cost the encoder, too.** A precinct no larger than twice
+  the code-block holds one code-block per band, so below `16x16` the encoder
+  codes a block, and writes a packet, every few samples. On the generated
+  plane at 4000×4000 (15 MiB), `ndic compress` peaked at 156 MiB of resident
+  memory and took 0.3 s with maximal precincts and with every size down to
+  `16x16`. It took 194 MiB and 0.5 s at `8x8`, 460 MiB and 1.3 s at `4x4`,
+  and 1.4 GiB and 4.2 s at `2x2`, where the stream was 9.4 times the
+  maximal one. The memory figures are the "Maximum resident set size" that
+  `/usr/bin/time -v` reports, and the times come from one machine. A zarr
+  writer that encodes chunks in parallel needs that much per chunk at once.
 - **One entry is usually enough.** It repeats at every resolution, and the low
   resolutions of a plane fit inside one precinct anyway. A per-resolution list
   matters when the coarse and fine resolutions should differ.
