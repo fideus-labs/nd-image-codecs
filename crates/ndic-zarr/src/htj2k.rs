@@ -347,7 +347,8 @@ pub fn encode_chunk(
 
     let stored_len = StoredPlane::stored_len(height * width, dtype.size_bytes())
         .ok_or_else(|| invalid("chunk byte length overflows".into()))?;
-    // Each plane is a codestream, or its raw samples when coding does not shrink it.
+    // Each plane is a codestream, or its raw samples when coding does not shrink it or the index
+    // cannot hold its packet lengths.
     let coded = worth_coding(
         packet_count(width, height, 1, &params)?,
         config.index,

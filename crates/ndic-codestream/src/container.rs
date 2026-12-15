@@ -29,8 +29,9 @@
 //! to decode resolutions `0..=r` (main header + tile-part header + the
 //! leading packets) via [`crate::reader::Codestream::parse_prefix`].
 //!
-//! A plane is a codestream, or in version 2 a [`StoredPlane`] of raw samples when HT coding
-//! would not shrink it. A stored plane's `prefix[r]` is its whole length.
+//! A plane is a codestream, or in version 2 a [`StoredPlane`] of raw samples. Any plane may be
+//! stored; the `htj2k` codec stores one when HT coding would not shrink it, or when the index
+//! cannot hold its packet lengths. A stored plane's `prefix[r]` is its whole length.
 
 extern crate alloc;
 
@@ -123,8 +124,8 @@ impl PlaneEntry {
     }
 }
 
-/// A plane kept as raw samples because HT coding did not shrink it, as deflate falls back to a
-/// stored block.
+/// A plane kept as raw samples rather than coded, as deflate falls back to a stored block: HT
+/// coding would not shrink it, or the index cannot hold its packet lengths.
 ///
 /// Layout is `"ndr" | kind | samples`. The kind byte holds the sample width in bytes (1, 2, or
 /// 4) with bit 7 set for signed samples, and the samples follow in little-endian C order.

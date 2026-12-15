@@ -74,7 +74,9 @@
   chunk plane instead of failing the write. It also stores, without coding, a
   plane whose packets alone, at one byte each and two with the index, reach
   the plane's sample bytes, as coding would have, and refuses such a plane
-  past the HT datapath, as coding would have.
+  past the HT datapath, as coding would have. The specification now lets an
+  encoder store any plane, not only one whose codestream would be no shorter;
+  readers are unaffected, since the stored plane's magic already decides.
   `ndic_codestream::packet_count` and `MAX_INDEXED_PACKETS` expose the count
   and the bound, and `writer::check_datapath`, now public, the sample-depth
   check.
