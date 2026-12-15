@@ -61,6 +61,18 @@ fn hostile_header_values_are_rejected() {
     }
     assert!(Codestream::parse(&m).is_err(), "XTsiz = 0 must be rejected");
 
+    // COD progression order 5: T.800 defines 0..=4 only. Unrefused, the
+    // packet order would fall back to LRCP and misplace every packet.
+    let cod = (2..stream.len() - 1)
+        .find(|&i| stream[i] == 0xFF && stream[i + 1] == 0x52)
+        .expect("COD marker");
+    let mut m = stream.clone();
+    m[cod + 5] = 5; // marker(2) + Lcod(2) + Scod(1)
+    assert!(
+        Codestream::parse(&m).is_err(),
+        "COD progression order 5 must be rejected"
+    );
+
     // Huge canvas: Xsiz = Ysiz = 0xFFFFFFFF must not drive an allocation.
     let mut m = stream.clone();
     for b in &mut m[siz_payload + 2..siz_payload + 10] {

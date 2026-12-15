@@ -280,6 +280,12 @@ impl Cod {
             return Err(err(offset, "COD too short"));
         }
         let scod = p[0];
+        // `SGcod` progression codes 0..=4 are LRCP, RLCP, RPCL, PCRL, CPRL
+        // (T.800 Table A.16); the packet order treats any other value as
+        // LRCP, which would decode packets into the wrong precincts.
+        if p[1] > 4 {
+            return Err(err(offset, "COD progression order out of range"));
+        }
         let decomps = p[5];
         if decomps > 32 {
             return Err(err(offset, "COD with more than 32 decomposition levels"));
