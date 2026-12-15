@@ -32,9 +32,10 @@
   (`ndic_htj2k::dwt::simd::inverse_53`, which allocates none at 0 levels), are
   reserved fallibly, so a valid plane larger than the target can allocate is an
   `Error::Unsupported`, not an abort: a 32768 × 32768 plane is one example on
-  wasm32, whose allocations stop at 2 GiB. The reader refuses an unsigned
+  wasm32, whose allocations stop at 2 GiB. Decoding refuses an unsigned
   component deeper than 31 bits with `Error::Unsupported`, since its samples do
-  not fit the decoded `i32`; restoring its DC level overflowed before. The
+  not fit the decoded `i32`; restoring its DC level overflowed before. Its
+  packet index and range plans, which restore no sample, are still served. The
   `htj2k` codec compares a plane's `SIZ` with the chunk header before it
   decodes the plane, not after, so a plane of a few bytes cannot make it
   allocate more than the chunk holds. See

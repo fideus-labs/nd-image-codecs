@@ -229,3 +229,49 @@ fn a_short_stream_whose_finer_resolution_declares_a_huge_grid_is_refused() {
         );
     }
 }
+
+/// Every packet is at least one byte, the empty-packet bit, even when its precinct holds no
+/// block in any band. On a 65 x 65 plane with one level and 64 x 64 precincts, resolution 1's
+/// bottom-right precinct covers one row and one column of it, which halve to no block in any
+/// detail band, and every progression visits that packet last. Its byte removed (and `Psot`
+/// shortened to match), the stream is truncated: decoding it must fail, not return the image,
+/// while resolution 0, which needs none of the missing bytes, still decodes.
+#[test]
+fn a_missing_packet_of_degenerate_bands_is_truncation() {
+    use ndic_core::ProgressionOrder as P;
+    let samples: Vec<i32> = (0..65 * 65).map(|i| (i * 3) % 256).collect();
+    let plane = CoeffPlane::new(&samples, 65, 65).unwrap();
+    for progression in [P::Lrcp, P::Rlcp, P::Rpcl, P::Pcrl, P::Cprl] {
+        let params = EncodeParams {
+            xy_levels: 1,
+            precincts: vec![[64, 64]],
+            progression,
+            emit_tlm_plt: false,
+            ..EncodeParams::default()
+        };
+        let stream = encode_image(&[plane], SampleType::U8, &params).expect("encode");
+        let whole = Codestream::parse(&stream).expect("parse");
+        assert_eq!(whole.decode().expect("decode").comps[0], samples);
+
+        // The last packet is the single zero byte just before `EOC`.
+        let eoc = stream.len() - 2;
+        assert_eq!(stream[eoc - 1..], [0x00, 0xFF, 0xD9], "{progression:?}");
+        let mut cut = stream.clone();
+        cut.remove(eoc - 1);
+        let sot = whole.first_tile_offset;
+        let psot = u32::from_be_bytes(cut[sot + 6..sot + 10].try_into().unwrap());
+        cut[sot + 6..sot + 10].copy_from_slice(&(psot - 1).to_be_bytes());
+
+        let cs = Codestream::parse(&cut).expect("the shortened stream still parses");
+        let Err(e) = cs.decode() else {
+            panic!("{progression:?}: the truncated stream decoded");
+        };
+        let message = e.to_string();
+        assert!(
+            message.contains("packet header truncated"),
+            "{progression:?}: {message}"
+        );
+        let reduced = cs.decode_to_resolution(0).expect("resolution 0 decodes");
+        assert_eq!((reduced.width, reduced.height), (33, 33), "{progression:?}");
+    }
+}
