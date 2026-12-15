@@ -28,17 +28,19 @@
   short stream that declares a billion tiny precincts is refused, not
   allocated, whichever resolution is asked for. `packet_index` pairs the `PLT`
   entries with that same order as it generates it, without collecting it
-  first. The planes, and the scratch of the inverse wavelet
-  (`ndic_htj2k::dwt::simd::inverse_53`, which allocates none at 0 levels), are
-  reserved fallibly, so a valid plane larger than the target can allocate is an
-  `Error::Unsupported`, not an abort: a 32768 × 32768 plane is one example on
-  wasm32, whose allocations stop at 2 GiB. Decoding refuses an unsigned
-  component deeper than 31 bits with `Error::Unsupported`, since its samples do
-  not fit the decoded `i32`; restoring its DC level overflowed before. Its
-  packet index and range plans, which restore no sample, are still served. The
-  `htj2k` codec compares a plane's `SIZ` with the chunk header before it
-  decodes the plane, not after, so a plane of a few bytes cannot make it
-  allocate more than the chunk holds. See
+  first, and refuses a `PLT` entry of zero bytes, which no inline packet has:
+  a region plan would otherwise skip that packet even though the entry count
+  and the total length still match. The planes, and the scratch of the
+  inverse wavelet (`ndic_htj2k::dwt::simd::inverse_53`, which allocates none
+  at 0 levels), are reserved fallibly, so a valid plane larger than the target
+  can allocate is an `Error::Unsupported`, not an abort: a 32768 × 32768 plane
+  is one example on wasm32, whose allocations stop at 2 GiB. Decoding refuses
+  an unsigned component deeper than 31 bits with `Error::Unsupported`, since
+  its samples do not fit the decoded `i32`; restoring its DC level overflowed
+  before. Its packet index and range plans, which restore no sample, are still
+  served. The `htj2k` codec compares a plane's `SIZ` with the chunk header
+  before it decodes the plane, not after, so a plane of a few bytes cannot
+  make it allocate more than the chunk holds. See
   [Byte-Range Access](docs/architecture/range-access.md#precincts-measured-guidance-for-region-plans)
   for what the partition costs and saves, and the
   [`htj2k` specification](spec/codecs/htj2k/README.md) for the rules.

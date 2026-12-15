@@ -75,6 +75,24 @@ def check_precincts(
         raise ValueError(f"precincts must be a list of [width, height] pairs, got {precincts!r}")
     if not precincts:
         raise ValueError("precincts must not be empty; leave it unset for maximal precincts")
+    # The length before the entries: at most 33 fit, so a longer list is refused without
+    # visiting, or copying, any of them. `int` first: under NumPy 1.x, a `np.uint64` plus a
+    # Python `int` is a float, which `range` refuses.
+    resolutions = int(xy_levels) + 1
+    if len(precincts) > resolutions:
+        if lowered is not None:
+            requested, height, width = lowered
+            raise ValueError(
+                f"precincts has {len(precincts)} entries, but the builder lowers xy_levels from "
+                f"{requested} to {xy_levels} for the {height} x {width} (y, x) chunk plane, and "
+                f"a list for xy_levels = {xy_levels} has at most {resolutions}; shorten it, or "
+                "give a single entry to use one size at every resolution"
+            )
+        raise ValueError(
+            f"precincts has {len(precincts)} entries, but xy_levels = {xy_levels} gives "
+            f"{resolutions} resolution{'' if resolutions == 1 else 's'}; give at most one "
+            "[width, height] per resolution, coarsest first"
+        )
     pairs: list[list[int]] = []
     for i, entry in enumerate(precincts):
         if (
@@ -87,23 +105,6 @@ def check_precincts(
             )
         pairs.append([int(entry[0]), int(entry[1])])
 
-    # `int` first: under NumPy 1.x, a `np.uint64` plus a Python `int` is a float, which
-    # `range` refuses.
-    resolutions = int(xy_levels) + 1
-    if len(pairs) > resolutions:
-        if lowered is not None:
-            requested, height, width = lowered
-            raise ValueError(
-                f"precincts has {len(pairs)} entries, but the builder lowers xy_levels from "
-                f"{requested} to {xy_levels} for the {height} x {width} (y, x) chunk plane, and "
-                f"a list for xy_levels = {xy_levels} has at most {resolutions}; shorten it, or "
-                "give a single entry to use one size at every resolution"
-            )
-        raise ValueError(
-            f"precincts has {len(pairs)} entries, but xy_levels = {xy_levels} gives "
-            f"{resolutions} resolution{'' if resolutions == 1 else 's'}; give at most one "
-            "[width, height] per resolution, coarsest first"
-        )
     for r in range(resolutions):
         i = min(r, len(pairs) - 1)
         width, height = pairs[i]

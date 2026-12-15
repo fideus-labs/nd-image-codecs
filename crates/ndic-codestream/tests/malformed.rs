@@ -275,3 +275,64 @@ fn a_missing_packet_of_degenerate_bands_is_truncation() {
         assert_eq!((reduced.width, reduced.height), (33, 33), "{progression:?}");
     }
 }
+
+/// A `PLT` entry of zero bytes is malformed even when the entry count and the sum of the
+/// lengths still match the body: every packet of an inline-header stream is at least one byte,
+/// the empty-packet bit. On a 32 x 32 plane with no decomposition and 8 x 8 precincts, the
+/// first precinct's packet carries the one nonzero sample and the second's is a lone empty
+/// byte. Rewriting their lengths from `[n, 1]` to `[0, n + 1]` keeps both totals, so before
+/// the check the index accepted it, and a region plan over the first precinct silently left
+/// out that precinct's bytes. The index, and the plans built on it, must refuse it.
+#[test]
+fn a_zero_length_plt_entry_is_refused() {
+    use ndic_codestream::RangeIndex;
+    use ndic_core::ProgressionOrder as P;
+    let mut samples = vec![128i32; 32 * 32];
+    samples[0] = 129;
+    let plane = CoeffPlane::new(&samples, 32, 32).unwrap();
+    for progression in [P::Lrcp, P::Rlcp, P::Rpcl, P::Pcrl, P::Cprl] {
+        let params = EncodeParams {
+            xy_levels: 0,
+            precincts: vec![[8, 8]],
+            progression,
+            ..EncodeParams::default()
+        };
+        let stream = encode_image(&[plane], SampleType::U8, &params).expect("encode");
+        let spans = Codestream::parse(&stream).unwrap().packet_index().unwrap();
+        assert_eq!(spans.len(), 16, "{progression:?}");
+        // One component and one resolution: every order visits the precincts row by row.
+        assert_eq!(spans[0].precinct, (0, 0), "{progression:?}");
+        assert_eq!(spans[1].precinct, (1, 0), "{progression:?}");
+        let (first, second) = (spans[0].len, spans[1].len);
+        assert!(first > 1 && first < 0x7F, "{progression:?}: {first}");
+        assert_eq!(second, 1, "{progression:?}");
+
+        // `PLT` marker, `Lplt`, `Zplt`, then one single-byte varint per packet.
+        let plt = stream
+            .windows(2)
+            .position(|w| w == [0xFF, 0x58])
+            .expect("the stream carries a PLT");
+        let entries = plt + 5;
+        assert_eq!(
+            stream[entries..entries + 2],
+            [first as u8, 1],
+            "{progression:?}"
+        );
+        let mut forged = stream.clone();
+        forged[entries..entries + 2].copy_from_slice(&[0, first as u8 + 1]);
+
+        let cs = Codestream::parse(&forged).expect("the forged stream still parses");
+        let message = cs.packet_index().unwrap_err().to_string();
+        assert!(
+            message.contains("zero-length packet"),
+            "{progression:?}: {message}"
+        );
+        let message = RangeIndex::region(&cs, (0, 0, 8, 8), 0)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("zero-length packet"),
+            "{progression:?}: {message}"
+        );
+    }
+}
