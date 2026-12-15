@@ -371,22 +371,12 @@ fn empty_resolutions_have_no_packet_and_no_extent_in_plans() {
     );
 }
 
-/// The most magnitude bits a band of a corrupted stream may declare for
-/// `corrupt_geometry_at_a_canvas_origin_never_panics` to decode it. The fixtures declare 10.
-const MAGNITUDE_BITS: u32 = 16;
-
 #[test]
 fn corrupt_geometry_at_a_canvas_origin_never_panics() {
     // `malformed.rs` corrupts a stream at the origin. The same over streams whose geometry
     // is not anchored there: partial first cells, odd starts, empty resolutions. Any result
-    // but a panic is accepted.
-    //
-    // One kind of corruption is left out. A `QCD` exponent of 31 lets a block carry
-    // magnitudes up to 2^31, and the 32-bit lifting of the inverse transform then overflows:
-    // a panic where overflow is checked, as in this build, and wrapping in a release build.
-    // That is the transform's arithmetic at any origin, `dwt::inverse_53` included, and not
-    // the geometry this test is about, so a stream that declares more than `MAGNITUDE_BITS`
-    // is not decoded. Under that bound the few levels of these images cannot overflow.
+    // but a panic is accepted. A corrupt `QCD` exponent of 31 lets a block carry magnitudes
+    // up to 2^31, which the inverse transform's lifting then wraps, so that is covered too.
     for f in &ORIGIN_FIXTURES {
         let bytes = std::fs::read(fixture(f.name)).expect("fixture present");
         let try_decode = |stream: &[u8]| {
@@ -398,9 +388,6 @@ fn corrupt_geometry_at_a_canvas_origin_never_panics() {
                     return;
                 }
                 let _ = cs.packet_index();
-                if cs.quant.magb() > MAGNITUDE_BITS {
-                    return;
-                }
                 for res in 0..=cs.cod.decomps.min(6) {
                     let _ = cs.decode_to_resolution(res);
                 }

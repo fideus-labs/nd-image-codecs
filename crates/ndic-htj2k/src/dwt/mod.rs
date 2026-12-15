@@ -99,6 +99,23 @@ pub const fn level_span(start: usize, end: usize, level: u8) -> (usize, usize) {
     (s, e)
 }
 
+/// The inverse update step, `d - ((a + b + 2) >> 2)`, in wrapping arithmetic.
+///
+/// The decoder lifts coefficients it took from a codestream, and a hostile one can declare
+/// magnitudes up to 2^31, which a valid stream never reaches. Wrapping is what the SIMD kernels'
+/// vector bodies and a build without overflow checks already do, so every lane and every build
+/// gives the same samples and none of them panics. For a valid stream it is plain `-` and `+`.
+#[inline]
+pub(crate) const fn undo_update(d: i32, a: i32, b: i32) -> i32 {
+    d.wrapping_sub(a.wrapping_add(b).wrapping_add(2) >> 2)
+}
+
+/// The inverse predict step, `d + ((a + b) >> 1)`, wrapping as [`undo_update`] does.
+#[inline]
+pub(crate) const fn undo_predict(d: i32, a: i32, b: i32) -> i32 {
+    d.wrapping_add(a.wrapping_add(b) >> 1)
+}
+
 /// One reversible 5/3 analysis of a 1D signal (origin at even parity):
 /// evens to `low`, odds to `high`, in place over `buf[..n]` split buffers.
 ///
@@ -149,19 +166,19 @@ pub(crate) fn syn_53(low: &mut [i32], high: &mut [i32], x: &mut [i32]) {
     // contiguous bands before a single interleave.
     let (low, high) = (&mut low[..nl], &mut high[..nh]);
     // Undo update.
-    low[0] -= (high[0] + high[0] + 2) >> 2;
+    low[0] = undo_update(low[0], high[0], high[0]);
     for i in 1..nh {
-        low[i] -= (high[i - 1] + high[i] + 2) >> 2;
+        low[i] = undo_update(low[i], high[i - 1], high[i]);
     }
     if nl > nh {
-        low[nh] -= (high[nh - 1] + high[nh - 1] + 2) >> 2;
+        low[nh] = undo_update(low[nh], high[nh - 1], high[nh - 1]);
     }
     // Undo predict.
     for i in 0..nl - 1 {
-        high[i] += (low[i] + low[i + 1]) >> 1;
+        high[i] = undo_predict(high[i], low[i], low[i + 1]);
     }
     if nh == nl {
-        high[nh - 1] += (low[nh - 1] + low[nh - 1]) >> 1;
+        high[nh - 1] = undo_predict(high[nh - 1], low[nh - 1], low[nh - 1]);
     }
     let (pairs, _) = x.as_chunks_mut::<2>();
     for ((pair, &l), &h) in pairs.iter_mut().zip(low.iter()).zip(high.iter()) {
@@ -221,18 +238,18 @@ pub(crate) fn syn_53_odd(low: &mut [i32], high: &mut [i32], x: &mut [i32]) {
     let (low, high) = (&mut low[..nl], &mut high[..nh]);
     // Undo update.
     for i in 0..nh - 1 {
-        low[i] -= (high[i] + high[i + 1] + 2) >> 2;
+        low[i] = undo_update(low[i], high[i], high[i + 1]);
     }
     if nh == nl {
-        low[nl - 1] -= (high[nh - 1] + high[nh - 1] + 2) >> 2;
+        low[nl - 1] = undo_update(low[nl - 1], high[nh - 1], high[nh - 1]);
     }
     // Undo predict.
-    high[0] += (low[0] + low[0]) >> 1;
+    high[0] = undo_predict(high[0], low[0], low[0]);
     for i in 1..nl {
-        high[i] += (low[i - 1] + low[i]) >> 1;
+        high[i] = undo_predict(high[i], low[i - 1], low[i]);
     }
     if nh > nl {
-        high[nl] += (low[nl - 1] + low[nl - 1]) >> 1;
+        high[nl] = undo_predict(high[nl], low[nl - 1], low[nl - 1]);
     }
     let (pairs, _) = x.as_chunks_mut::<2>();
     for ((pair, &h), &l) in pairs.iter_mut().zip(high.iter()).zip(low.iter()) {

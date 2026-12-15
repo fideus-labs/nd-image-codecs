@@ -87,13 +87,21 @@ exact per-subband bit budget and writes it via quantization markers. The 9/7
 fixed-point path documents its Q-format per lifting step; overflow behavior is
 checked by proptest with extreme-value inputs.
 
+A codestream can declare up to 31 magnitude bits per subband, and a hostile one
+can fill them and overflow the 5/3 synthesis, which a stream within the budget
+above never does. Every inverse lifting step therefore wraps, in the scalar code, the portable lane, and the scalar tails of
+the NEON and AVX2 kernels, as their vector bodies always did. A hostile stream
+then decodes to garbage samples on every lane and in every build, and a build
+with overflow checks does not panic. For a valid stream the arithmetic is
+unchanged: the release build's lifting loops compile to the same instructions.
+
 ## Testing
 
 - Analytic vectors: known signals (impulse, ramp, DC) against closed-form
   subband values.
 - Round-trip identity on 5/3 for random planes (proptest), at the origin and
   at any canvas origin, and the SIMD-lane synthesis against the scalar one at
-  origins of every parity.
+  origins of every parity, coefficients over the whole `i32` range included.
 - 9/7 float-vs-fixed-point divergence bounded and asserted.
 - Cross-check against OpenJPH output on shared inputs (differential lane in the
   bench suite, see [benchmarking](../development/benchmarking.md)).

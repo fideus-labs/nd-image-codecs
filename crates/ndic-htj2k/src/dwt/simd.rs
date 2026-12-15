@@ -34,7 +34,7 @@ use alloc::vec;
 
 use ndic_core::Result;
 
-use super::{check_geometry, level_dims, level_span};
+use super::{check_geometry, level_dims, level_span, undo_predict, undo_update};
 
 /// A row-lifting kernel: combines two neighbor rows into a destination row.
 type RowKernel = fn(dst: &mut [i32], a: &[i32], b: &[i32]);
@@ -46,9 +46,9 @@ struct Kernels {
     predict_sub: RowKernel,
     /// `dst += (a + b + 2) >> 2` — forward update.
     update_add: RowKernel,
-    /// `dst -= (a + b + 2) >> 2` — inverse update.
+    /// `dst -= (a + b + 2) >> 2` — inverse update, wrapping: see [`super::undo_update`].
     update_sub: RowKernel,
-    /// `dst += (a + b) >> 1` — inverse predict.
+    /// `dst += (a + b) >> 1` — inverse predict, wrapping.
     predict_add: RowKernel,
 }
 
@@ -67,12 +67,12 @@ mod portable {
     }
     pub fn update_sub(dst: &mut [i32], a: &[i32], b: &[i32]) {
         for ((d, &x), &y) in dst.iter_mut().zip(a).zip(b) {
-            *d -= (x + y + 2) >> 2;
+            *d = crate::dwt::undo_update(*d, x, y);
         }
     }
     pub fn predict_add(dst: &mut [i32], a: &[i32], b: &[i32]) {
         for ((d, &x), &y) in dst.iter_mut().zip(a).zip(b) {
-            *d += (x + y) >> 1;
+            *d = crate::dwt::undo_predict(*d, x, y);
         }
     }
     pub const KERNELS: super::Kernels = super::Kernels {
@@ -164,7 +164,7 @@ mod neon {
                         vshrq_n_s32::<2>(vaddq_s32(vaddq_s32(x, y), vdupq_n_s32(2))),
                     )
                 },
-                |d, x, y| d - ((x + y + 2) >> 2),
+                crate::dwt::undo_update,
             );
         }
     }
@@ -176,7 +176,7 @@ mod neon {
                 a,
                 b,
                 |d, x, y| vaddq_s32(d, vshrq_n_s32::<1>(vaddq_s32(x, y))),
-                |d, x, y| d + ((x + y) >> 1),
+                crate::dwt::undo_predict,
             );
         }
     }
@@ -262,12 +262,12 @@ mod avx2 {
                 _mm256_set1_epi32(2)
             ))
         ),
-        |d, x, y| d - ((x + y + 2) >> 2)
+        crate::dwt::undo_update
     );
     kernel!(
         predict_add,
         |d, x, y| _mm256_add_epi32(d, _mm256_srai_epi32::<1>(_mm256_add_epi32(x, y))),
-        |d, x, y| d + ((x + y) >> 1)
+        crate::dwt::undo_predict
     );
     pub const KERNELS: super::Kernels = super::Kernels {
         predict_sub,
@@ -390,19 +390,15 @@ fn synthesize_row(kern: &Kernels, src: &mut [i32], dst: &mut [i32]) {
     let nh = n / 2;
     let (low, high) = src[..n].split_at_mut(nl);
     // Undo update, mirroring as in `analyze_row`.
-    low[0] -= (high[0] + high[0] + 2) >> 2;
-    lift_band(&mut low[1..nh], high, kern.update_sub, |d, a, b| {
-        d - ((a + b + 2) >> 2)
-    });
+    low[0] = undo_update(low[0], high[0], high[0]);
+    lift_band(&mut low[1..nh], high, kern.update_sub, undo_update);
     if nl > nh {
-        low[nh] -= (high[nh - 1] + high[nh - 1] + 2) >> 2;
+        low[nh] = undo_update(low[nh], high[nh - 1], high[nh - 1]);
     }
     // Undo predict.
-    lift_band(&mut high[..nl - 1], low, kern.predict_add, |d, a, b| {
-        d + ((a + b) >> 1)
-    });
+    lift_band(&mut high[..nl - 1], low, kern.predict_add, undo_predict);
     if nh == nl {
-        high[nh - 1] += (low[nh - 1] + low[nh - 1]) >> 1;
+        high[nh - 1] = undo_predict(high[nh - 1], low[nh - 1], low[nh - 1]);
     }
     let (pairs, odd) = dst.as_chunks_mut::<2>();
     for ((pair, &l), &h) in pairs.iter_mut().zip(low.iter()).zip(high.iter()) {
@@ -429,19 +425,15 @@ fn synthesize_row_odd(kern: &Kernels, src: &mut [i32], dst: &mut [i32]) {
     let nh = n.div_ceil(2);
     let (low, high) = src[..n].split_at_mut(nl);
     // Undo update.
-    lift_band(&mut low[..nh - 1], high, kern.update_sub, |d, a, b| {
-        d - ((a + b + 2) >> 2)
-    });
+    lift_band(&mut low[..nh - 1], high, kern.update_sub, undo_update);
     if nh == nl {
-        low[nl - 1] -= (high[nh - 1] + high[nh - 1] + 2) >> 2;
+        low[nl - 1] = undo_update(low[nl - 1], high[nh - 1], high[nh - 1]);
     }
     // Undo predict.
-    high[0] += (low[0] + low[0]) >> 1;
-    lift_band(&mut high[1..nl], low, kern.predict_add, |d, a, b| {
-        d + ((a + b) >> 1)
-    });
+    high[0] = undo_predict(high[0], low[0], low[0]);
+    lift_band(&mut high[1..nl], low, kern.predict_add, undo_predict);
     if nh > nl {
-        high[nl] += (low[nl - 1] + low[nl - 1]) >> 1;
+        high[nl] = undo_predict(high[nl], low[nl - 1], low[nl - 1]);
     }
     let (pairs, odd) = dst.as_chunks_mut::<2>();
     for ((pair, &h), &l) in pairs.iter_mut().zip(high.iter()).zip(low.iter()) {
@@ -962,6 +954,76 @@ mod tests {
                 &mut row0,
             );
             assert_eq!(got, want, "{w}x{h}");
+        }
+    }
+
+    /// A plane of coefficients over the whole `i32` range, as a hostile codestream can declare,
+    /// with both extremes at its corners.
+    fn wild_plane(w: usize, h: usize, seed: u64) -> alloc::vec::Vec<i32> {
+        let mut state = seed | 1;
+        let mut plane: alloc::vec::Vec<i32> = (0..w * h)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                {
+                    (state >> 32) as i32
+                }
+            })
+            .collect();
+        plane[0] = i32::MAX;
+        plane[w * h - 1] = i32::MIN;
+        plane
+    }
+
+    #[test]
+    fn inverse_kernels_wrap_in_every_lane() {
+        // The vector bodies wrap. The scalar tails and the portable lane must wrap too, or a
+        // sample past the last full vector, or any sample on a target without SIMD, panics where
+        // overflow is checked.
+        let lanes = [("portable", portable::KERNELS), (lane_name(), kernels())];
+        for len in 0..=20 {
+            let a = wild_plane(len + 1, 1, len as u64);
+            let b = wild_plane(len + 1, 1, 7 * len as u64 + 3);
+            let d = wild_plane(len + 1, 1, 13 * len as u64 + 5);
+            let (a, b, d) = (&a[..len], &b[..len], &d[..len]);
+            for (name, k) in lanes {
+                let mut got = d.to_vec();
+                (k.update_sub)(&mut got, a, b);
+                let want: alloc::vec::Vec<i32> =
+                    (0..len).map(|i| undo_update(d[i], a[i], b[i])).collect();
+                assert_eq!(got, want, "{name} update_sub, {len} samples");
+                let mut got = d.to_vec();
+                (k.predict_add)(&mut got, a, b);
+                let want: alloc::vec::Vec<i32> =
+                    (0..len).map(|i| undo_predict(d[i], a[i], b[i])).collect();
+                assert_eq!(got, want, "{name} predict_add, {len} samples");
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_of_wild_coefficients_wraps_alike_in_both_lanes() {
+        // Coefficients over the whole `i32` range overflow the lifting: both lanes wrap, at the
+        // origin and at an offset of either parity, so they still agree bit for bit and neither
+        // panics where overflow is checked.
+        for (w, h) in SIZES {
+            for origin in ORIGINS {
+                for levels in 0..=5u8 {
+                    let plane = wild_plane(w, h, (w * 29 + h + origin.0 * 5 + origin.1) as u64);
+                    let mut scalar = plane.clone();
+                    super::super::inverse_53_at(&mut scalar, origin, w, h, levels).unwrap();
+                    let mut lane = plane.clone();
+                    inverse_53_at(&mut lane, origin, w, h, levels).unwrap();
+                    assert_eq!(
+                        lane,
+                        scalar,
+                        "{w}x{h} at {origin:?} L{levels} ({})",
+                        lane_name()
+                    );
+                }
+            }
         }
     }
 

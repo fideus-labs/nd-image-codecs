@@ -376,6 +376,7 @@ Results of the implementation go below this line.
 | 2026-12-15 | A shell `cd` into `target/tools/openjph` stayed in effect for later commands | 1 | Every command now starts from `/workspace` |
 | 2026-12-15 | Commit message said "34" reduced cases where there are 26 | 1 | Amended before anything was pushed |
 | 2026-12-15 | "attempt to add with overflow" in `synthesize_row_odd` from the corruption test | 1 | Traced to 32-bit lifting on a `QCD` exponent of 31, at any origin; reported, test scoped (Phase 5 above) |
+| 2026-12-15 | The same overflow, raised again by the pass 2 Claude review | 2 | Every inverse lifting step wraps, in every lane; the test's magnitude bound is gone |
 | 2026-12-15 | The fixture tests passed with the precinct index made relative | 1 | Regenerated the precinct fixture at (38, 26) |
 
 ## 5-Question Reboot Check

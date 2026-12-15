@@ -484,7 +484,7 @@ it and are stated here so they are not silent:
 | Interop uses 1 level or more | OpenJPH does not round-trip its own 0-level output on the test image, at any origin |
 | A fourth committed stream, for an empty resolution | Without it CI never takes the reader's early return for a resolution of no sample, nor a one-sample line at an odd coordinate. 154 bytes |
 | The precinct fixture sits at (38, 26), past the first 16x16 precinct | At (6, 10) every resolution started in precinct 0, and the fixture tests still passed with the reader's precinct index made relative. Measured by mutation; see progress.md |
-| The overflow of the 32-bit inverse lifting on hostile magnitudes is not fixed here | It is the same at any origin, in code this branch does not edit, and a full fix edits the scalar tails inside `mod neon` and `mod avx2`. Reported for a follow-up issue |
+| The overflow of the 32-bit inverse lifting on hostile magnitudes is fixed here, by wrapping every inverse lifting step | First deferred: the same at any origin, and a full fix edits the scalar tails inside `mod neon` and `mod avx2`. Reversed in review pass 2: the odd start this branch adds made one corrupt byte enough to panic a debug build, and wrapping only the odd path still panicked on the portable lane. The tails are safe code, no `unsafe` scope moved, and the release lifting loops compile to the same instructions |
 | The benchmark gate is reported with the spread measured around it | On a host loaded by other work the report showed functions the branch does not edit up to 47 % faster. A pass that cannot see a 10 % change is said to be one |
 
 ## Errors Encountered
@@ -493,7 +493,7 @@ it and are stated here so they are not silent:
 | --- | --- | --- |
 | `gh issue view 36` printed nothing in its default format | 1 | Used `--json title,body,comments` |
 | Two expectations of my own transform tests were wrong (a `level_span` value, the details of a ramp at an odd start) | 1 | Fixed the tests after checking by hand; the code was right |
-| The new corruption test panicked: "attempt to add with overflow" in `synthesize_row_odd`, on the odd fixture with the `QCD` exponent at byte 82 set to 31 | 1 | Not an origin defect: `dwt::inverse_53` and `dwt::simd::inverse_53` panic the same way on a plane of 2^30. Left as it is and reported; the test does not decode a stream that declares more than 16 magnitude bits |
+| The new corruption test panicked: "attempt to add with overflow" in `synthesize_row_odd`, on the odd fixture with the `QCD` exponent at byte 82 set to 31 | 1 | Not an origin defect: `dwt::inverse_53` and `dwt::simd::inverse_53` panic the same way on a plane of 2^30. Left as it is and reported; the test does not decode a stream that declares more than 16 magnitude bits. Review pass 2 made the lifting wrap and removed that bound |
 | With the reader's precinct index made relative, the fixture tests still passed | 1 | The precinct fixture started in precinct 0 at every resolution. Regenerated at (38, 26); the mutation now fails `openjph_streams_at_a_canvas_origin_decode_to_their_image` |
 
 ## Notes
