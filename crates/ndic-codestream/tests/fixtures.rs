@@ -149,3 +149,40 @@ fn ojph_pcrl_and_cprl_precinct_streams_decode() {
         }
     }
 }
+
+/// An unsigned component deeper than 31 bits is refused before decoding: its samples, raised by
+/// half their range, would not fit the decoded `i32`. One bit less still decodes, the level
+/// shift moved by the depth's half range. Only the first component's `Ssiz` is patched.
+#[test]
+fn ojph_streams_with_unsigned_components_past_31_bits_are_refused() {
+    let image = ojph_image();
+    for name in [
+        "ojph-3c-29x19-pcrl-precincts.j2c",
+        "ojph-3c-29x19-cprl-precincts.j2c",
+    ] {
+        let mut bytes = std::fs::read(fixture(name)).expect("fixture present");
+        // `Ssiz` of component 0 follows `SOC` and the 40 fixed bytes of `SIZ`.
+        assert_eq!(bytes[42], 0x07, "{name}: unsigned 8-bit");
+        for (ssiz, depth) in [(31, 32), (32, 33)] {
+            bytes[42] = ssiz;
+            let cs = Codestream::parse(&bytes).expect("parse");
+            assert_eq!(
+                (cs.siz.comps[0].depth, cs.siz.comps[0].signed),
+                (depth, false)
+            );
+            for decoded in [cs.decode(), cs.decode_to_resolution(0)] {
+                let message = decoded.unwrap_err().to_string();
+                assert!(
+                    message.contains("unsigned components deeper than 31 bits"),
+                    "{name}, depth {depth}: {message}"
+                );
+            }
+        }
+
+        bytes[42] = 30;
+        let dec = Codestream::parse(&bytes).unwrap().decode().unwrap();
+        let raised: Vec<i32> = image[0].iter().map(|&s| s - 128 + (1 << 30)).collect();
+        assert_eq!(dec.comps[0], raised, "{name}");
+        assert_eq!(dec.comps[1..], image[1..], "{name}");
+    }
+}

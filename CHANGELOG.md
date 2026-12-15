@@ -28,9 +28,13 @@
   short stream that declares a billion tiny precincts is refused, not
   allocated, whichever resolution is asked for. `packet_index` pairs the `PLT`
   entries with that same order as it generates it, without collecting it
-  first. The planes are reserved fallibly, so a valid plane larger than the
-  target can allocate is an `Error::Unsupported`, not an abort: a 32768 ×
-  32768 plane is one example on wasm32, whose allocations stop at 2 GiB. The
+  first. The planes, and the scratch of the inverse wavelet
+  (`ndic_htj2k::dwt::simd::inverse_53`, which allocates none at 0 levels), are
+  reserved fallibly, so a valid plane larger than the target can allocate is an
+  `Error::Unsupported`, not an abort: a 32768 × 32768 plane is one example on
+  wasm32, whose allocations stop at 2 GiB. The reader refuses an unsigned
+  component deeper than 31 bits with `Error::Unsupported`, since its samples do
+  not fit the decoded `i32`; restoring its DC level overflowed before. The
   `htj2k` codec compares a plane's `SIZ` with the chunk header before it
   decodes the plane, not after, so a plane of a few bytes cannot make it
   allocate more than the chunk holds. See
