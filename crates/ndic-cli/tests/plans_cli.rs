@@ -471,3 +471,22 @@ fn thumbnail_plans_stay_within_the_bytes_per_pixel_budget() {
         "3D preview plan fetches {per_voxel:.2} B/voxel ({bytes} B for {voxels} voxels)"
     );
 }
+
+/// `ndic inspect` reports where the image and the tile grid start on the reference grid when
+/// either is not at the origin, and says nothing more for a stream at the origin.
+#[test]
+fn inspect_reports_a_canvas_origin() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/codestreams/ojph-origin-odd-37x21.j2c");
+    let out = run(&["inspect", "--input", fixture.to_str().unwrap()]);
+    assert!(out.contains("SIZ: 42x24 "), "{out}");
+    assert!(
+        out.contains("  image origin (5, 3), image 37x21; tile-grid origin (0, 0)\n"),
+        "{out}"
+    );
+
+    let jph = make_jph("inspect");
+    let out = run(&["inspect", "--input", jph.to_str().unwrap()]);
+    assert!(out.contains("SIZ: 128x96 "), "{out}");
+    assert!(!out.contains("origin"), "{out}");
+}

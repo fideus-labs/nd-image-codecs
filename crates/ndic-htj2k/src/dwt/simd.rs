@@ -903,6 +903,31 @@ mod tests {
     }
 
     #[test]
+    fn inverse_at_an_origin_rejects_bad_geometry() {
+        let mut p = alloc::vec![0i32; 8];
+        // A plane whose size disagrees with its buffer, off the origin.
+        assert!(matches!(
+            inverse_53_at(&mut p, (1, 1), 3, 3, 1),
+            Err(ndic_core::Error::InvalidArgument { .. })
+        ));
+        // An origin the plane's far edge cannot be computed from, on either axis.
+        for origin in [(usize::MAX, 0), (0, usize::MAX - 1)] {
+            assert!(
+                matches!(
+                    inverse_53_at(&mut p, origin, 4, 2, 1),
+                    Err(ndic_core::Error::InvalidArgument { ref message }) if message.contains("overflows")
+                ),
+                "{origin:?}"
+            );
+        }
+        assert_eq!(
+            p,
+            alloc::vec![0i32; 8],
+            "a rejected plane is left untouched"
+        );
+    }
+
+    #[test]
     fn inverse_at_the_origin_is_the_anchored_inverse() {
         for (w, h) in SIZES {
             for levels in 0..=5u8 {
