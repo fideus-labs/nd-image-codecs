@@ -2,9 +2,10 @@
 //! `TLM`/`PLT`-driven packet index and partial (by-resolution) decode.
 //!
 //! Supported scope: single tile anchored at the canvas origin, HT blocks,
-//! one quality layer, maximal precincts, reversible 5/3. Multi-component
-//! streams decode independently, with the reversible colour transform
-//! (RCT) inverted when `COD` signals it.
+//! one quality layer, reversible 5/3, maximal or explicit precincts under
+//! any of the five progression orders. Multi-component streams decode
+//! independently, with the reversible colour transform (RCT) inverted when
+//! `COD` signals it.
 
 extern crate alloc;
 
@@ -348,11 +349,6 @@ impl<'a> Codestream<'a> {
         if self.cod.layers != 1 {
             return Err(Error::Unsupported {
                 message: "multiple quality layers".into(),
-            });
-        }
-        if matches!(self.cod.progression, 3 | 4) && self.cod.scod & 1 != 0 {
-            return Err(Error::Unsupported {
-                message: "PCRL/CPRL with explicit precinct sizes".into(),
             });
         }
         Ok(())

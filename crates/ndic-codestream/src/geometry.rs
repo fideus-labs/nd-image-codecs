@@ -225,9 +225,15 @@ pub fn packet_sequence(
     order
 }
 
-/// Effective code-block size within a resolution: the nominal size is
-/// halved at resolutions above 0 no further than the precinct allows; with
-/// maximal precincts only the nominal size applies (T.800 §B.7).
+/// Effective code-block size within a resolution: the nominal size, capped
+/// at the precinct size in band coordinates (T.800 §B.7), which above
+/// resolution 0 is half the precinct size the resolution is partitioned by.
+/// A maximal precinct therefore leaves the nominal size, and a precinct
+/// smaller than the block shrinks the block to fit it.
+///
+/// `(ppx, ppy)` are the precinct exponents in resolution coordinates and
+/// must be at least 1 when `res > 0`. `Cod::parse` guarantees that for the
+/// reader and `ndic_core::precinct_exponents` for the writer.
 #[must_use]
 pub fn effective_cb(cbw: usize, cbh: usize, ppx: u8, ppy: u8, res: u8) -> (usize, usize) {
     // Precinct size in band coordinates is halved for res > 0.
@@ -306,6 +312,94 @@ mod tests {
                 (0, 2, 2, 0)
             ]
         );
+    }
+
+    #[test]
+    fn position_major_orders_with_per_resolution_precincts() {
+        // A 16 x 8 plane with two levels and precincts of 4 x 4, 4 x 4 and 8 x 8. Resolutions
+        // are 4 x 2, 8 x 4 and 16 x 8, so the grids are 1 x 1, 2 x 1 and 2 x 1. A precinct's
+        // origin on the reference grid is its index scaled by `2^(PP + levels - r)`:
+        //   r0 (0,0) -> x 0
+        //   r1 (0,0) -> x 0     r1 (1,0) -> x 1 * 2^(2 + 1) = 8
+        //   r2 (0,0) -> x 0     r2 (1,0) -> x 1 * 2^(3 + 0) = 8
+        let grid = |r: u8| {
+            let (ppx, ppy) = [(2, 2), (2, 2), (3, 3)][usize::from(r)];
+            precinct_grid(16, 8, 2, r, ppx, ppy)
+        };
+        let exp = |r: u8| [(2, 2), (2, 2), (3, 3)][usize::from(r)];
+        assert_eq!([grid(0), grid(1), grid(2)], [(1, 1), (2, 1), (2, 1)]);
+
+        // PCRL: position, then component, then resolution.
+        assert_eq!(
+            packet_sequence(3, 2, 2, grid, exp),
+            [
+                (0, 0, 0, 0),
+                (0, 1, 0, 0),
+                (0, 2, 0, 0),
+                (1, 0, 0, 0),
+                (1, 1, 0, 0),
+                (1, 2, 0, 0),
+                (0, 1, 1, 0),
+                (0, 2, 1, 0),
+                (1, 1, 1, 0),
+                (1, 2, 1, 0),
+            ]
+        );
+        // CPRL: component, then position, then resolution.
+        assert_eq!(
+            packet_sequence(4, 2, 2, grid, exp),
+            [
+                (0, 0, 0, 0),
+                (0, 1, 0, 0),
+                (0, 2, 0, 0),
+                (0, 1, 1, 0),
+                (0, 2, 1, 0),
+                (1, 0, 0, 0),
+                (1, 1, 0, 0),
+                (1, 2, 0, 0),
+                (1, 1, 1, 0),
+                (1, 2, 1, 0),
+            ]
+        );
+
+        // Rows come before columns. A 4 x 8 plane, one level, 2 x 2 precincts at resolution 0
+        // (2 x 4, a 1 x 2 grid) and 4 x 4 at resolution 1 (4 x 8, a 1 x 2 grid). Origins:
+        //   r0 (0,0) -> y 0     r0 (0,1) -> y 1 * 2^(1 + 1) = 4
+        //   r1 (0,0) -> y 0     r1 (0,1) -> y 1 * 2^(2 + 0) = 4
+        let grid = |r: u8| precinct_grid(4, 8, 1, r, 1 + r, 1 + r);
+        let exp = |r: u8| (1 + r, 1 + r);
+        assert_eq!(
+            packet_sequence(3, 1, 1, grid, exp),
+            [(0, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1), (0, 1, 0, 1)]
+        );
+        // A resolution whose precincts are finer on the reference grid interleaves with a
+        // coarser one. 8 x 1, one level: resolution 0 is 4 wide with 1-wide precincts (origins
+        // 0, 2, 4, 6) and resolution 1 is 8 wide with 4-wide precincts (origins 0, 4).
+        let grid = |r: u8| precinct_grid(8, 1, 1, r, 2 * r, 2 * r);
+        let exp = |r: u8| (2 * r, 2 * r);
+        assert_eq!(
+            packet_sequence(3, 1, 1, grid, exp),
+            [
+                (0, 0, 0, 0),
+                (0, 1, 0, 0),
+                (0, 0, 1, 0),
+                (0, 0, 2, 0),
+                (0, 1, 1, 0),
+                (0, 0, 3, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn precinct_smaller_than_the_block_shrinks_the_block() {
+        // Resolution 0: the precinct caps the block directly.
+        assert_eq!(effective_cb(64, 64, 3, 5, 0), (8, 32));
+        // Above it the subband precinct is half the resolution's.
+        assert_eq!(effective_cb(64, 64, 3, 5, 1), (4, 16));
+        assert_eq!(effective_cb(64, 64, 1, 1, 2), (1, 1));
+        // A precinct of at least twice the block leaves it alone.
+        assert_eq!(effective_cb(64, 32, 7, 6, 1), (64, 32));
+        assert_eq!(effective_cb(64, 64, 15, 15, 3), (64, 64));
     }
 
     #[test]

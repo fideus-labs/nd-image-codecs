@@ -13,7 +13,9 @@
 //! `nd_lift` hands down fit the 32-bit HT datapath. The chunk layout and
 //! index live in [`ndic_codestream::container`].
 
-use ndic_core::{CoeffPlane, EncodeParams, Error, ProgressionOrder, Result, SampleType};
+use ndic_core::{
+    CoeffPlane, EncodeParams, Error, ProgressionOrder, Result, SampleType, precinct_exponents,
+};
 
 use ndic_codestream::container::{ChunkHeader, PlaneEntry, StoredPlane};
 use ndic_codestream::reader::Codestream;
@@ -37,6 +39,31 @@ pub struct Htj2kConfig {
     /// Write the coefficient-plane index (and per-plane `TLM`/`PLT`).
     #[serde(default = "default_true")]
     pub index: bool,
+    /// Precinct sizes for the encoder: `[width, height]` pairs in samples, one per
+    /// resolution, coarsest first. Entry `i` partitions resolution `i`, resolution 0 being
+    /// the `LL` band, and a list shorter than `xy_levels + 1` repeats its last entry,
+    /// unchanged, for every finer resolution. Each side is a power of two from 1 to 32768,
+    /// and at least 2 above resolution 0.
+    ///
+    /// `None`, the default, is maximal precincts: `Scod` bit 0 clear, and the member absent
+    /// from serialized metadata. A decoder never reads this member; it takes the partition
+    /// from each codestream's `COD`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub precincts: Option<Vec<[u32; 2]>>,
+}
+
+/// Deserializes a member that is present as `Some`. An absent member takes the `serde`
+/// default, so this is what keeps a JSON `null` from being a second spelling of "absent".
+fn present<'de, D, T>(deserializer: D) -> core::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 fn default_xy_levels() -> u8 {
@@ -56,6 +83,7 @@ impl Default for Htj2kConfig {
             reversible: true,
             progression: default_progression(),
             index: true,
+            precincts: None,
         }
     }
 }
@@ -69,12 +97,28 @@ impl Htj2kConfig {
     ///
     /// # Errors
     /// [`Error::Unsupported`] for an unknown progression;
-    /// [`Error::InvalidArgument`] for out-of-range levels.
+    /// [`Error::InvalidArgument`] for out-of-range levels, an empty
+    /// `precincts` list, or one [`precinct_exponents`] refuses for
+    /// `xy_levels`.
     pub fn validate(&self) -> Result<()> {
         if self.xy_levels > 32 {
             return Err(Error::InvalidArgument {
                 message: "htj2k: xy_levels exceeds the 32-level J2K bound (T.800 SPcod)".into(),
             });
+        }
+        if let Some(precincts) = &self.precincts {
+            // Absent already means maximal precincts; an empty list would be a second
+            // spelling of it.
+            if precincts.is_empty() {
+                return Err(invalid(
+                    "htj2k: precincts must not be empty; leave it unset for maximal precincts"
+                        .into(),
+                ));
+            }
+            precinct_exponents(precincts, self.xy_levels).map_err(|e| match e {
+                Error::InvalidArgument { message } => invalid(format!("htj2k: {message}")),
+                other => other,
+            })?;
         }
         self.progression_order().map(|_| ())
     }
@@ -97,8 +141,21 @@ impl Htj2kConfig {
     }
 
     fn encode_params(&self) -> Result<EncodeParams> {
+        // `validate` bounds every side by 32768, which a `u16` holds; a caller that skipped
+        // it gets a refusal here, not a truncated size.
+        let side = |v: u32| {
+            u16::try_from(v)
+                .map_err(|_| invalid(format!("htj2k: precincts side {v} exceeds 32768")))
+        };
+        let precincts = self
+            .precincts
+            .iter()
+            .flatten()
+            .map(|&[w, h]| Ok((side(w)?, side(h)?)))
+            .collect::<Result<_>>()?;
         Ok(EncodeParams {
             xy_levels: self.xy_levels,
+            precincts,
             progression: self.progression_order()?,
             emit_tlm_plt: self.index,
             ..EncodeParams::default()
@@ -943,5 +1000,160 @@ mod tests {
         assert!(lossy.validate().is_ok());
         let err = encode_chunk(&[0u8; 16], &[4, 4], SampleType::U8, &lossy).unwrap_err();
         assert!(err.to_string().contains("lossy"), "{err}");
+    }
+
+    #[test]
+    fn precincts_are_omitted_from_metadata_unless_set() {
+        // Unset, the configuration serializes to the four members it always had, so metadata
+        // written before the member existed is what is still written.
+        let default = Htj2kConfig::default();
+        assert_eq!(default.precincts, None);
+        assert_eq!(
+            serde_json::to_string(&default).unwrap(),
+            r#"{"xy_levels":5,"reversible":true,"progression":"RPCL","index":true}"#
+        );
+
+        // Set, it round-trips as given: lists of `[width, height]`, not expanded.
+        let json = r#"{"xy_levels":5,"reversible":true,"progression":"RPCL","index":true,"precincts":[[256,256]]}"#;
+        let config: Htj2kConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(config.precincts, Some(vec![[256, 256]]));
+        assert!(config.validate().is_ok());
+        assert_eq!(serde_json::to_string(&config).unwrap(), json);
+        let config: Htj2kConfig =
+            serde_json::from_str(r#"{"xy_levels":1,"precincts":[[8,16],[32,64]]}"#).unwrap();
+        assert_eq!(config.precincts, Some(vec![[8, 16], [32, 64]]));
+
+        // An entry is a pair of non-negative integers, and `null` is not a list.
+        for bad in [
+            r#"{"precincts":null}"#,
+            r#"{"precincts":256}"#,
+            r#"{"precincts":[256,256]}"#,
+            r#"{"precincts":[[256]]}"#,
+            r#"{"precincts":[[256,256,256]]}"#,
+            r#"{"precincts":[[256.5,256]]}"#,
+            r#"{"precincts":[[-256,256]]}"#,
+            r#"{"precincts":[["256","256"]]}"#,
+        ] {
+            assert!(serde_json::from_str::<Htj2kConfig>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn invalid_precincts_are_refused_when_the_configuration_is_validated() {
+        let refusal = |xy_levels: u8, precincts: &[[u32; 2]]| {
+            let config = Htj2kConfig {
+                xy_levels,
+                precincts: Some(precincts.to_vec()),
+                ..Htj2kConfig::default()
+            };
+            let message = match config.validate() {
+                Err(Error::InvalidArgument { message }) => message,
+                other => panic!("{precincts:?}: expected a refusal, got {other:?}"),
+            };
+            // `encode_chunk` refuses the same configuration with the same message.
+            let err = encode_chunk(&[0u8; 16], &[4, 4], SampleType::U8, &config).unwrap_err();
+            assert_eq!(err.to_string(), format!("invalid argument: {message}"));
+            message
+        };
+        assert_eq!(
+            refusal(5, &[]),
+            "htj2k: precincts must not be empty; leave it unset for maximal precincts"
+        );
+        assert_eq!(
+            refusal(5, &[[0, 64]]),
+            "htj2k: precincts[0] = [0, 64]: each side must be a power of two from 1 to 32768"
+        );
+        assert!(refusal(5, &[[64, 64], [64, 100]]).starts_with("htj2k: precincts[1] = [64, 100]"));
+        assert!(refusal(5, &[[65536, 65536]]).starts_with("htj2k: precincts[0] = [65536, 65536]"));
+        assert!(refusal(5, &[[u32::MAX, 2]]).starts_with("htj2k: precincts[0] = [4294967295, 2]"));
+        // A side of 1 above resolution 0, directly and through the repeat rule.
+        assert!(
+            refusal(5, &[[64, 64], [1, 64]])
+                .starts_with("htj2k: precincts[1] = [1, 64] applies to resolution 1:")
+        );
+        assert!(refusal(5, &[[1, 1]]).starts_with(
+            "htj2k: precincts[0] = [1, 1] applies to resolution 1 (the last entry repeats"
+        ));
+        // More entries than resolutions.
+        assert!(refusal(5, &[[64, 64]; 7]).starts_with("htj2k: precincts has 7 entries"));
+        assert!(refusal(0, &[[64, 64]; 2]).starts_with("htj2k: precincts has 2 entries"));
+
+        // What is valid: one entry, a full list, a side of 1 when there is one resolution.
+        for (xy_levels, precincts) in [
+            (5, vec![[256, 256]]),
+            (
+                5,
+                vec![[1, 1], [2, 2], [4, 4], [8, 8], [16, 16], [32768, 32768]],
+            ),
+            (0, vec![[1, 1]]),
+        ] {
+            let config = Htj2kConfig {
+                xy_levels,
+                precincts: Some(precincts),
+                ..Htj2kConfig::default()
+            };
+            assert!(config.validate().is_ok(), "{config:?}");
+        }
+    }
+
+    #[test]
+    fn chunk_with_precincts_round_trips_and_its_prefixes_decode() {
+        let shape = [3, 70, 100];
+        let bytes = ramp_u16(&shape);
+        for index in [true, false] {
+            let config = Htj2kConfig {
+                xy_levels: 3,
+                index,
+                precincts: Some(vec![[16, 16], [32, 32]]),
+                ..Htj2kConfig::default()
+            };
+            let chunk = encode_chunk(&bytes, &shape, SampleType::U16, &config).unwrap();
+            // Codestreams, not stored planes: a stored plane has no precincts to test.
+            assert_eq!(chunk[4], ndic_codestream::container::VERSION);
+            assert_eq!(
+                decode_chunk(&chunk, &shape, SampleType::U16).unwrap(),
+                bytes
+            );
+
+            let (header, ranges) = plane_ranges(&chunk).unwrap();
+            assert_eq!(header.planes.is_some(), index);
+            for (p, &(offset, len)) in ranges.iter().enumerate() {
+                let plane = &chunk[offset..offset + len];
+                let cs = Codestream::parse(plane).unwrap();
+                // The member reached the writer: `COD` declares the sizes, last one repeated.
+                assert_eq!(cs.cod.scod & 1, 1, "plane {p}");
+                assert_eq!(cs.cod.precincts, [(4, 4), (5, 5), (5, 5), (5, 5)]);
+                // Without the index there is no `PLT` to count packets from. With it:
+                // resolutions 13x9, 25x18, 50x35, 100x70 in grids 1x1, 1x1, 2x2, 4x3.
+                if !index {
+                    continue;
+                }
+                assert_eq!(cs.packet_index().unwrap().len(), 18);
+
+                // Each `prefix[r]` of the plane's index entry decodes resolution `r`.
+                let entry = &header.planes.as_ref().unwrap()[p];
+                assert_eq!(entry.prefix.len(), 4);
+                for (r, &prefix) in (0u8..).zip(&entry.prefix) {
+                    let full = cs.decode_to_resolution(r).unwrap();
+                    let partial = Codestream::parse_prefix(&plane[..prefix as usize])
+                        .unwrap()
+                        .decode_to_resolution(r)
+                        .unwrap();
+                    assert_eq!(partial.comps, full.comps, "plane {p} resolution {r}");
+                }
+            }
+        }
+
+        // Without the member the same chunk has one packet per resolution.
+        let config = Htj2kConfig {
+            xy_levels: 3,
+            ..Htj2kConfig::default()
+        };
+        let chunk = encode_chunk(&bytes, &shape, SampleType::U16, &config).unwrap();
+        let (_, ranges) = plane_ranges(&chunk).unwrap();
+        let (offset, len) = ranges[0];
+        let cs = Codestream::parse(&chunk[offset..offset + len]).unwrap();
+        assert_eq!(cs.cod.scod & 1, 0);
+        assert_eq!(cs.packet_index().unwrap().len(), 4);
     }
 }

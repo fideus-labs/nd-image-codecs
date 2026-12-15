@@ -30,6 +30,8 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from ._precincts import check_precincts as _check_precincts
+
 __all__ = [
     "Htj2k",
     "NdLift",
@@ -115,6 +117,11 @@ class Htj2k:
     plus a coefficient-plane byte index for range access. This class is the
     plain configuration object; the registered zarr-python codec (backed by
     the native extension) is :class:`nd_image_codecs.zarr_codec.Htj2kCodec`.
+
+    ``precincts`` sets the encoder's precinct sizes: ``[width, height]`` pairs
+    in samples, one per resolution, coarsest first, the last one repeated for
+    every finer resolution. ``None`` is maximal precincts and leaves the
+    member out of the metadata. An invalid list raises :class:`ValueError`.
     """
 
     name = "htj2k"
@@ -126,32 +133,43 @@ class Htj2k:
         reversible: bool = True,
         progression: str = "RPCL",
         index: bool = True,
+        precincts: list[list[int]] | None = None,
     ) -> None:
         self.xy_levels = xy_levels
         self.reversible = reversible
         self.progression = progression
         self.index = index
+        self.precincts: list[list[int]] | None = None
+        if precincts is not None:
+            try:
+                self.precincts = _check_precincts(precincts, int(xy_levels))
+            except ValueError as err:
+                raise ValueError(f"htj2k: {err}") from None
 
     def to_dict(self) -> dict[str, Any]:
         """Return the Zarr v3 codec metadata object."""
-        return {
-            "name": self.name,
-            "configuration": {
-                "xy_levels": self.xy_levels,
-                "reversible": self.reversible,
-                "progression": self.progression,
-                "index": self.index,
-            },
+        configuration: dict[str, Any] = {
+            "xy_levels": self.xy_levels,
+            "reversible": self.reversible,
+            "progression": self.progression,
+            "index": self.index,
         }
+        if self.precincts is not None:
+            configuration["precincts"] = [list(pair) for pair in self.precincts]
+        return {"name": self.name, "configuration": configuration}
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> Htj2k:
         """Construct from a Zarr v3 ``configuration`` object."""
+        # Absent is how "unset" is spelled in metadata. A `null` is not a list.
+        if "precincts" in config and config["precincts"] is None:
+            raise ValueError("htj2k: precincts must be a list of [width, height] pairs, got None")
         return cls(
             xy_levels=config.get("xy_levels", 5),
             reversible=config.get("reversible", True),
             progression=config.get("progression", "RPCL"),
             index=config.get("index", True),
+            precincts=config.get("precincts"),
         )
 
 
@@ -278,6 +296,7 @@ def codec_series(
     remove_decorrelate: list[int] | None = None,
     lift: str = "lift53",
     xy_levels: int = 5,
+    precincts: list[list[int]] | None = None,
     reversible: bool = True,
     delta_backend: Literal["zstd", "lz4"] = "zstd",
     zfp_rate: float | None = None,
@@ -307,6 +326,27 @@ def codec_series(
         In-plane resolution levels for the htj2k plane codec, at most. They are
         lowered for a small chunk plane so its lowest resolution keeps about 64
         samples.
+    precincts:
+        Precinct sizes for the htj2k plane codec, as its ``precincts`` member
+        takes them: ``[width, height]`` pairs in samples, one per resolution,
+        coarsest first, the last one repeated for every finer resolution.
+        ``[[256, 256]]`` is 256 x 256 at every resolution. ``None``, the
+        default, is maximal precincts, and the emitted configuration then has
+        no ``precincts`` member. Only nd-lift-ht reads it; the other families
+        ignore it, as they ignore ``xy_levels``.
+
+        The list is copied into the configuration unchanged (lists or tuples
+        in, lists out), after being checked against the ``xy_levels`` the
+        builder emits. That is the requested value lowered for a small chunk
+        plane, so a list with more entries than the emitted levels allow is
+        refused even when the requested ``xy_levels`` would have allowed it.
+        A list of one entry never is.
+
+    Raises
+    ------
+    ValueError
+        For inputs no series can be built from, including a ``precincts``
+        list the htj2k codec would refuse.
     """
     ndim = len(axes)
     if len(chunk_shape) != ndim:
@@ -394,17 +434,23 @@ def codec_series(
         ]
         if transforms:
             codecs.append({"name": "nd_lift", "configuration": {"version": "0.1", "transforms": transforms}})
-        codecs.append(
-            {
-                "name": "htj2k",
-                "configuration": {
-                    "xy_levels": min(xy_levels, _xy_level_cap(chunk_shape[y], chunk_shape[x])),
-                    "reversible": reversible,
-                    "progression": "RPCL",
-                    "index": True,
-                },
-            }
-        )
+        height, width = chunk_shape[y], chunk_shape[x]
+        emitted_levels = min(xy_levels, _xy_level_cap(height, width))
+        configuration: dict[str, Any] = {
+            "xy_levels": emitted_levels,
+            "reversible": reversible,
+            "progression": "RPCL",
+            "index": True,
+        }
+        if precincts is not None:
+            # Checked against the levels emitted, not the levels asked for, so the
+            # builder never emits a configuration the codec refuses.
+            configuration["precincts"] = _check_precincts(
+                precincts,
+                emitted_levels,
+                lowered=(xy_levels, height, width) if emitted_levels < xy_levels else None,
+            )
+        codecs.append({"name": "htj2k", "configuration": configuration})
     elif family == "nd-zfp":
         nonsingleton = sum(1 for c in chunk_shape if c > 1)
         if nonsingleton > 4:

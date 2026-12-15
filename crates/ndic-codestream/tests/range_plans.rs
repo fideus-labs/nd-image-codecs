@@ -17,10 +17,20 @@ fn gradient(width: usize, height: usize) -> Vec<i32> {
 }
 
 fn encode(width: usize, height: usize, levels: u8) -> Vec<u8> {
+    encode_with_precincts(width, height, levels, &[])
+}
+
+fn encode_with_precincts(
+    width: usize,
+    height: usize,
+    levels: u8,
+    precincts: &[(u16, u16)],
+) -> Vec<u8> {
     let samples = gradient(width, height);
     let plane = CoeffPlane::new(&samples, width, height).unwrap();
     let params = EncodeParams {
         xy_levels: levels,
+        precincts: precincts.to_vec(),
         ..EncodeParams::default()
     };
     encode_image(&[plane], SampleType::U8, &params).unwrap()
@@ -57,6 +67,48 @@ fn prefix_decode_equals_downsampled_full_decode() {
             (plan.decoded_size[1], plan.decoded_size[0]),
             (full.width as u64, full.height as u64),
         );
+    }
+}
+
+/// The same gate with explicit precincts: under RPCL a resolution's packets, however many
+/// precincts they are split into, still end before the next resolution begins, so the planned
+/// prefix of each resolution decodes to what the full stream decodes to at that resolution.
+#[test]
+fn prefix_decode_with_precincts_equals_downsampled_full_decode() {
+    for precincts in [&[(32u16, 32u16)][..], &[(8, 16), (16, 8), (64, 64)]] {
+        let bytes = encode_with_precincts(190, 121, 4, precincts);
+        let cs = Codestream::parse(&bytes).unwrap();
+        assert_eq!(cs.cod.scod & 1, 1);
+        assert!(cs.packet_index().unwrap().len() > 5, "several precincts");
+        let index = RangeIndex::from_codestream(&cs).unwrap();
+
+        let mut previous = 0;
+        for r in 0..=4u8 {
+            // Resolution `r` is `ceil(190 / 2^(4 - r))` wide, and a thumbnail of exactly that
+            // width selects it.
+            let max_px = 190usize.div_ceil(1 << (4 - r));
+            let plan = index.thumbnail(max_px).unwrap();
+            assert_eq!(plan.max_res, r, "{precincts:?}");
+            assert_eq!(plan.ranges.len(), 1, "plan: {plan:?}");
+            assert_eq!(plan.ranges[0].start, 0);
+            assert!(plan.total_bytes > previous, "prefixes grow with resolution");
+            previous = plan.total_bytes;
+            let prefix = &bytes[..usize::try_from(plan.total_bytes).unwrap()];
+
+            let full = cs.decode_to_resolution(r).unwrap();
+            let partial = Codestream::parse_prefix(prefix)
+                .unwrap()
+                .decode_to_resolution(r)
+                .unwrap();
+            assert_eq!(
+                (partial.width, partial.height),
+                (full.width, full.height),
+                "{precincts:?} R{r}"
+            );
+            assert_eq!(partial.comps, full.comps, "{precincts:?} R{r}");
+        }
+        // The last prefix ends with the last packet: everything but the two-byte `EOC`.
+        assert_eq!(previous + 2, bytes.len() as u64);
     }
 }
 
@@ -113,6 +165,108 @@ fn region_plan_with_maximal_precincts_is_the_resolution_prefix() {
     let thumb = index.thumbnail(64).unwrap(); // R1 for a 256px plane, 3 levels
     assert_eq!(thumb.max_res, 1);
     assert_eq!(plan.total_bytes, thumb.total_bytes);
+}
+
+/// The precincts `(px, py)` a region plan should select at each resolution, coarsest first.
+type SelectedPrecincts = &'static [&'static [(usize, usize)]];
+
+/// `(rect, level, the precincts expected at each resolution up to level)`.
+type RegionCase = ((u32, u32, u32, u32), u8, SelectedPrecincts);
+
+/// With explicit precincts a region plan fetches the headers and exactly the packets whose
+/// precinct intersects the rectangle, which is less than the resolution prefix.
+#[test]
+fn region_plan_with_explicit_precincts_selects_intersecting_packets() {
+    // 64 x 64 at every resolution: grids 1x1 (32), 1x1 (64), 2x2 (128) and 4x4 (256).
+    let bytes = encode_with_precincts(256, 256, 3, &[(64, 64)]);
+    let cs = Codestream::parse(&bytes).unwrap();
+    let spans = cs.packet_index().unwrap();
+    assert_eq!(spans.len(), 1 + 1 + 4 + 16);
+    let header_len = cs.tile_parts[0].body.start;
+
+    let cases: [RegionCase; 3] = [
+        // One precinct at the finest level, and the one above it at each coarser level.
+        (
+            (64, 64, 32, 32),
+            3,
+            &[&[(0, 0)], &[(0, 0)], &[(0, 0)], &[(1, 1)]],
+        ),
+        // A rectangle across precinct boundaries: columns 1 to 3 and rows 0 to 1 at full
+        // resolution, both columns and the first row at resolution 2.
+        (
+            (100, 30, 100, 60),
+            3,
+            &[
+                &[(0, 0)],
+                &[(0, 0)],
+                &[(0, 0), (1, 0)],
+                &[(1, 0), (2, 0), (3, 0), (1, 1), (2, 1), (3, 1)],
+            ],
+        ),
+        // A coarser level stops at that resolution: full-resolution x 200 is x 100 at
+        // resolution 2, in its second column.
+        ((200, 10, 8, 8), 2, &[&[(0, 0)], &[(0, 0)], &[(1, 0)]]),
+    ];
+    for (rect, level, precincts) in cases {
+        let plan = RangeIndex::region(&cs, rect, level).unwrap();
+        assert_eq!(plan.target, "region");
+        assert_eq!(plan.max_res, level);
+
+        // Byte by byte: the headers, and each packet exactly when its precinct is listed.
+        let mut expected = vec![false; bytes.len()];
+        expected[..header_len].fill(true);
+        let mut selected = 0;
+        for span in &spans {
+            let listed = precincts
+                .get(usize::from(span.res))
+                .is_some_and(|list| list.contains(&span.precinct));
+            if listed {
+                expected[span.offset..span.offset + span.len].fill(true);
+                selected += 1;
+            }
+        }
+        assert_eq!(
+            selected,
+            precincts.iter().map(|list| list.len()).sum::<usize>(),
+            "{rect:?}: every listed precinct is a packet"
+        );
+        let mut planned = vec![false; bytes.len()];
+        for range in &plan.ranges {
+            planned[usize::try_from(range.start).unwrap()..=usize::try_from(range.end).unwrap()]
+                .fill(true);
+        }
+        assert!(planned == expected, "{rect:?} at level {level}: {plan:?}");
+        assert_eq!(
+            plan.total_bytes,
+            expected.iter().filter(|&&b| b).count() as u64
+        );
+
+        // Less than the prefix a reader would fetch for the same level without precincts.
+        let prefix_end = spans
+            .iter()
+            .filter(|s| s.res <= level)
+            .map(|s| s.offset + s.len)
+            .max()
+            .unwrap();
+        assert!(
+            plan.total_bytes < prefix_end as u64,
+            "{rect:?}: {} planned of a {prefix_end}-byte prefix",
+            plan.total_bytes
+        );
+    }
+
+    // The small rectangle takes 4 of the 22 packets, a fraction of the stream.
+    let small = RangeIndex::region(&cs, (64, 64, 32, 32), 3).unwrap();
+    assert!(
+        small.total_bytes * 3 < bytes.len() as u64,
+        "{} of {} bytes",
+        small.total_bytes,
+        bytes.len()
+    );
+    // The whole plane takes every packet: all but the two-byte `EOC`, in one range.
+    let whole = RangeIndex::region(&cs, (0, 0, 256, 256), 3).unwrap();
+    assert_eq!(whole.ranges.len(), 1);
+    assert_eq!(whole.total_bytes + 2, bytes.len() as u64);
 }
 
 /// Depth-flexible encoding round-trips signed coefficient-plane data whose

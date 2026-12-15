@@ -35,6 +35,7 @@ from zarr.core.dtype import Int32, Int64
 from zarr.registry import register_codec
 
 from . import _lift
+from ._precincts import check_precincts
 
 if TYPE_CHECKING:
     from zarr.core.buffer import Buffer, NDBuffer
@@ -168,30 +169,46 @@ class Htj2kCodec(ArrayBytesCodec):
     reversible: bool = True
     progression: str = "RPCL"
     index: bool = True
+    #: Precinct sizes for the encoder: ``[width, height]`` pairs in samples,
+    #: one per resolution, coarsest first, the last one repeated for every
+    #: finer resolution. ``None`` is maximal precincts, and is left out of the
+    #: metadata. Given as lists or tuples; held as a tuple of tuples.
+    precincts: tuple[tuple[int, int], ...] | None = None
 
     def __post_init__(self) -> None:
         if not 0 <= int(self.xy_levels) <= 32:
             raise ValueError("htj2k: xy_levels must be in 0..=32")
         if self.progression not in _HTJ2K_PROGRESSIONS:
             raise ValueError(f"htj2k: unknown progression order {self.progression!r}")
+        if self.precincts is not None:
+            try:
+                pairs = check_precincts(self.precincts, int(self.xy_levels))
+            except ValueError as err:
+                raise ValueError(f"htj2k: {err}") from None
+            # Tuples, so the frozen dataclass stays hashable: zarr hashes its codecs.
+            object.__setattr__(self, "precincts", tuple((w, h) for w, h in pairs))
 
     @classmethod
     def from_dict(cls, data: dict[str, JSON]) -> Self:
         _, configuration = parse_named_configuration(
             data, "htj2k", require_configuration=False
         )
-        return cls(**(configuration or {}))  # type: ignore[arg-type]
+        configuration = configuration or {}
+        # Absent is how "unset" is spelled in metadata. A `null` is not a list.
+        if "precincts" in configuration and configuration["precincts"] is None:
+            raise ValueError("htj2k: precincts must be a list of [width, height] pairs, got None")
+        return cls(**configuration)  # type: ignore[arg-type]
 
     def to_dict(self) -> dict[str, JSON]:
-        return {
-            "name": "htj2k",
-            "configuration": {
-                "xy_levels": self.xy_levels,
-                "reversible": self.reversible,
-                "progression": self.progression,
-                "index": self.index,
-            },
+        configuration: dict[str, JSON] = {
+            "xy_levels": self.xy_levels,
+            "reversible": self.reversible,
+            "progression": self.progression,
+            "index": self.index,
         }
+        if self.precincts is not None:
+            configuration["precincts"] = [list(pair) for pair in self.precincts]
+        return {"name": "htj2k", "configuration": configuration}
 
     def validate(self, *, shape: tuple[int, ...], dtype: Any, chunk_grid: Any) -> None:
         name = dtype.to_native_dtype().name
@@ -217,6 +234,7 @@ class Htj2kCodec(ArrayBytesCodec):
             reversible=self.reversible,
             progression=self.progression,
             index=self.index,
+            precincts=self.precincts,
         )
         return chunk_spec.prototype.buffer.from_bytes(blob)
 

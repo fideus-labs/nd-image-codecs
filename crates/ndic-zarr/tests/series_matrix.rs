@@ -78,6 +78,11 @@ fn spec_from_case(case: &Value) -> SeriesSpec {
         spec.xy_levels =
             u8::try_from(levels.as_u64().expect("xy_levels")).expect("xy_levels fits u8");
     }
+    if let Some(precincts) = options.get("precincts") {
+        spec.precincts = Some(
+            serde_json::from_value(precincts.clone()).expect("precincts: [width, height] pairs"),
+        );
+    }
     if let Some(reversible) = options.get("reversible") {
         spec.reversible = reversible.as_bool().expect("reversible");
     }

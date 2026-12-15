@@ -299,6 +299,43 @@ is what proves the member reaches the encoder.
   and `PPy` in the high. `PPx` and `PPy` are at most 15 and at least 1 above resolution 0. A
   code-block is no larger than its precinct in band coordinates (B.7).
 
+### Results from implementation (2026-12-15)
+
+- **PCRL and CPRL with explicit precincts agree with OpenJPH.** With the reader's refusal
+  removed, `ojph_expand` decodes our precinct-partitioned streams bit-exactly, and this
+  reader decodes `ojph_compress -precincts` streams bit-exactly, for each of the five
+  progression orders with one and with three components: 60 streams each way over six
+  geometries (`tests/openjph_interop.rs`). The reference-grid sort in `packet_sequence`
+  needed no change. The refusal was stale, as planning supposed.
+- **OpenJPH reads `-precincts` the way this project reads `precincts`.** For the same list
+  and level count, the `COD` that `ojph_compress` writes carries exactly the exponents
+  `precinct_exponents` returns. The interop test asserts it for every case, including the
+  short lists whose last entry repeats.
+- **OpenJPEG agrees too.** `imagecodecs.jpeg2k_decode` (imagecodecs 2026.11.11) reproduces
+  precinct-partitioned planes bit-exactly for each of the five progression orders. These
+  are single-component planes, for which PCRL and CPRL give the same packet order; the
+  three-component evidence is OpenJPH's.
+- **pyo3 extracts `Vec<[u32; 2]>` from lists and from tuples alike**, so the codec class can
+  hand its tuple of tuples to the native function unconverted. The fixture test encodes
+  through both forms.
+- **A tiny plane with many precincts is stored, not coded.** A 5 x 6 `uint16` plane with
+  single-sample precincts comes out as a stored plane (container version 2), because the
+  packet overhead exceeds the raw size. A test that wants to see precincts must check the
+  container version or use a plane large enough to shrink.
+- **The corpus suite is unaffected.** With the corpus fetched, seven streams decode
+  bit-exactly and three are skipped, two for 4:2:0 subsampling and one for tiles. None was
+  being skipped for the PCRL/CPRL reason, so removing the refusal brought no corpus stream
+  into scope.
+- **`ndic-core` does not build without `std` at the merge base** (`cargo check -p ndic-core
+  --no-default-features` fails in `plane.rs`). `precinct_exponents` is written to be
+  `no_std`-clean (`alloc::format`), but that cannot be checked here.
+- A region plan and a thumbnail prefix for the finest resolution both stop at the last
+  packet. Neither includes the two-byte `EOC`, so "the whole stream" in a test is
+  `len - 2`.
+- `RangeIndex::thumbnail(max_px)` selects the finest resolution no wider than `max_px`. A
+  test that wants resolution `r` of a 190-wide plane must ask for `ceil(190 / 2^(L - r))`,
+  not `190 >> (L - r)`.
+
 ## Technical Decisions
 
 | Decision | Rationale |
@@ -380,3 +417,37 @@ is what proves the member reaches the encoder.
 - Architecture pages read: `docs/architecture/codestream.md`, `range-access.md`,
   `zarr-codec.md`; `spec/codecs/htj2k/README.md`
 - Prior plan with sandbox notes: `docs/plans/2026-12-09-dtype-values-decode/`
+
+### Measured precinct trade-off (2026-12-15)
+
+Measured with `ndic compress` and `ndic index --target region` (this branch) on a
+generated 8-bit plane: a ramp, a smooth wave and four bits of hashed texture. The script
+is in `docs/architecture/range-access.md`. 5 levels, 64 x 64 code-blocks.
+
+- 2048 x 2048: 2,449,803 bytes with maximal precincts (6 packets), 2,450,329 with
+  256 x 256 precincts (87 packets). The partition costs 526 bytes, 0.02 %.
+- A 256 x 256 viewport at `(512, 512)`, by `--level`, maximal against 256 x 256 precincts:
+  4,239 / 4,488, 8,981 / 9,230, 27,685 / 27,934, 121,623 / 51,408, 579,004 / 80,108,
+  2,449,801 / 109,403 bytes. Levels 0 to 2 are one precinct either way, and the precinct
+  stream's plan is 249 bytes longer there because its `PLT` lists 87 packets.
+- Chunk-sized planes, a 256 x 256 viewport at full resolution, stream then plan bytes:
+  1024 x 1024 maximal 612,701 / 612,699; 256 x 256 precincts 612,823 / 88,443 (2 ranges);
+  128 x 128 613,136 / 49,582 (4 ranges); 64 x 64 619,864 / 42,396 (8 ranges).
+  512 x 512 maximal 152,988 / 152,986; 256 x 256 153,012 / 65,444; 128 x 128
+  153,086 / 44,117; 64 x 64 154,867 / 40,250.
+- A 64 x 64 precinct with 64 x 64 code-blocks costs about 1.2 % in size: above
+  resolution 0 it covers 32 x 32 of each subband, so the blocks shrink. From 128 x 128 up
+  the blocks are untouched and the cost is packet headers and `PLT` entries only.
+- The page this replaces estimated 1 to 2 % overhead and advised against precincts on
+  chunk planes of 1024 x 1024 and below. Neither holds: the overhead of 256 x 256
+  precincts is 0.02 %, and on a 1024 x 1024 plane they cut a full-resolution viewport plan
+  to 14 % of the stream. What remains true is that the Zarr readers in this repository
+  read whole planes and chunks, so only a client that issues region plans benefits.
+- `ndic index --target region` takes one codestream. On a chunk a client plans the plane
+  first; `RangeIndex::region` then needs only the plane's headers
+  (`Codestream::parse_prefix`) and `Plan::shifted` moves the ranges.
+- A degenerate input shows little: the CLI page's sample ramp codes to 2 KB, and its
+  region plans are 1,139 bytes with 128 x 128 precincts against 1,997 without.
+- MyST's strict build exits 0 with "implicit heading reference" warnings; one predates
+  this work (`development/benchmarking.md:156`). A same-page `#anchor` link adds one, a
+  cross-page `./page.md#anchor` link does not.

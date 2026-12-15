@@ -2,6 +2,45 @@
 
 ### 💥 Breaking Changes
 
+- **zarr**: accept precinct sizes in the `htj2k` configuration and the `codec_series` builder
+
+  The `htj2k` codec takes an optional `precincts` member: a list of
+  `[width, height]` pairs in samples, one per resolution, coarsest first, the
+  last entry repeated for every finer resolution. The encoder writes them to
+  `COD`, so each resolution of a plane becomes one packet per precinct and a
+  `RangeIndex::region` plan fetches only the precincts under a viewport. The
+  `codec_series` builder takes the same list as its `precincts` option, in
+  Rust (`SeriesSpec::precincts`), Python (`precincts=`) and TypeScript
+  (`precincts`); `ndic series` and `ndic compress` take
+  `--precincts WxH[,WxH...]`, and `ndic inspect` prints the sizes in that form.
+  Unset, which is the default, nothing changes: no member is written and every
+  encoded byte is what it was. The reader also decodes explicit precincts under
+  the `PCRL` and `CPRL` progressions, which it refused before. See
+  [Byte-Range Access](docs/architecture/range-access.md#precincts-measured-guidance-for-region-plans)
+  for what the partition costs and saves, and the
+  [`htj2k` specification](spec/codecs/htj2k/README.md) for the rules.
+
+  Three additions to public Rust types break a caller that spells the type out:
+
+  - `ndic_zarr::htj2k::Htj2kConfig` has a new field, `precincts`. Migration: end
+    a struct literal in `..Default::default()`, or add `precincts: None`.
+  - `ndic_zarr::series::SeriesSpec` has a new field, `precincts`. Migration:
+    build the value with `SeriesSpec::new` and assign its fields, or add
+    `precincts: None` to a struct literal.
+  - `ndic_zarr::series::SeriesError` has a new variant, `InvalidPrecincts`.
+    Migration: add an arm for it, or a wildcard arm, to an exhaustive `match`.
+
+  The Python and TypeScript additions are keyword-only or optional and break
+  nothing. `ndic series --validate-codec` now validates an `htj2k` object as
+  the codec does when an array is opened, so it also refuses an `xy_levels`
+  above 32 and an unknown `progression`, which it used to echo back.
+
+  Array metadata that carries `precincts` is refused by the Rust and Python
+  codecs of 0.3 and earlier, which reject unknown members as the specification
+  requires. They decode the chunks themselves (except under `PCRL` or `CPRL`),
+  and the member only steers the encoder, so removing it from `zarr.json` is a
+  metadata-only edit that makes such an array readable to them.
+
 - **zarr**: report `htj2k` samples that do not fit the data type as `Error::InvalidArgument`
 
   `ndic_zarr::htj2k::decode_chunk` and `narrow_samples` returned

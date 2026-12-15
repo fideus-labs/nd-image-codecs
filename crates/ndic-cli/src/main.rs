@@ -82,6 +82,14 @@ struct SeriesArgs {
     /// In-plane resolution levels for the htj2k plane codec.
     #[arg(long, default_value_t = 5)]
     xy_levels: u8,
+    /// Precinct sizes for the htj2k plane codec (nd-lift-ht), as a
+    /// comma-separated list of `WxH` in samples, e.g. `256x256` or
+    /// `128x128,256x256`. The first entry is the coarsest resolution (the
+    /// LL band) and each next entry the next finer one; the last entry
+    /// repeats for every remaining finer resolution. Each side is a power of
+    /// two up to 32768. Omit for maximal precincts.
+    #[arg(long, value_delimiter = ',', value_parser = commands::parse_precinct, value_name = "WxH")]
+    precincts: Option<Vec<[u32; 2]>>,
     /// Lossy coding (default is reversible / lossless).
     #[arg(long)]
     lossy: bool,
@@ -142,7 +150,8 @@ fn exit_on_error(result: anyhow::Result<()>) {
 
 /// Parse one Zarr v3 codec object through the owning codec's configuration
 /// type and re-emit it. Each type is `deny_unknown_fields`, so an unknown or
-/// misspelled key is an error rather than a silently ignored field.
+/// misspelled key is an error rather than a silently ignored field. An `htj2k`
+/// configuration is also validated as the codec validates it.
 fn validate_codec(json: &str) -> Result<String, Box<dyn std::error::Error>> {
     let value: serde_json::Value = serde_json::from_str(json)?;
     let name = value
@@ -157,9 +166,13 @@ fn validate_codec(json: &str) -> Result<String, Box<dyn std::error::Error>> {
         "nd_lift" => serde_json::to_value(serde_json::from_value::<ndic_lift::NdLiftConfig>(
             configuration,
         )?)?,
-        "htj2k" => serde_json::to_value(serde_json::from_value::<ndic_zarr::htj2k::Htj2kConfig>(
-            configuration,
-        )?)?,
+        "htj2k" => {
+            let config: ndic_zarr::htj2k::Htj2kConfig = serde_json::from_value(configuration)?;
+            // What the codec checks when an array is opened: a `precincts` list is valid
+            // only against `xy_levels`, which the JSON shape alone does not say.
+            config.validate()?;
+            serde_json::to_value(config)?
+        }
         // `zfp` is the registered name; `nd_zfp` predates the adoption and
         // stays readable (its configurations may carry the legacy `dims`).
         "zfp" | "nd_zfp" => serde_json::to_value(serde_json::from_value::<ndic_zfp::NdZfpConfig>(
@@ -219,6 +232,7 @@ fn run_series(args: &SeriesArgs) -> Result<String, Box<dyn std::error::Error>> {
         LiftArg::Lift53 => LiftKind::Lift53,
     };
     spec.xy_levels = args.xy_levels;
+    spec.precincts.clone_from(&args.precincts);
     spec.reversible = !args.lossy;
     spec.delta_backend = match args.delta_backend {
         DeltaBackendArg::Zstd => DeltaBackend::Zstd,
@@ -337,5 +351,140 @@ mod tests {
     fn invalid_input_is_an_error() {
         assert!(series(&["--chunks", "32,256,256", "--axes", "z,y,w"]).is_err());
         assert!(series(&["--chunks", "1,1", "--family", "no-such-family"]).is_err());
+    }
+
+    /// `--validate-codec` checks an `htj2k` configuration as the codec does when an array is
+    /// opened, so a `precincts` list is held to `xy_levels` and not only to its JSON shape.
+    #[test]
+    fn validate_codec_checks_htj2k_precincts() {
+        let checked = |configuration: serde_json::Value| {
+            let codec = serde_json::json!({ "name": "htj2k", "configuration": configuration });
+            validate_codec(&codec.to_string()).map_err(|e| e.to_string())
+        };
+        let echoed = checked(serde_json::json!({ "xy_levels": 3, "precincts": [[64, 64]] }))
+            .expect("valid configuration");
+        let echoed: serde_json::Value = serde_json::from_str(&echoed).unwrap();
+        assert_eq!(
+            echoed["configuration"]["precincts"],
+            serde_json::json!([[64, 64]])
+        );
+        // Unset stays unset: no member is added.
+        let plain = checked(serde_json::json!({ "xy_levels": 3 })).expect("valid configuration");
+        assert!(!plain.contains("precincts"), "{plain}");
+
+        for (configuration, expected) in [
+            (
+                serde_json::json!({ "xy_levels": 1, "precincts": [[8, 8], [16, 16], [32, 32]] }),
+                "precincts has 3 entries, but xy_levels = 1 gives 2 resolutions",
+            ),
+            (
+                serde_json::json!({ "precincts": [[100, 128]] }),
+                "precincts[0] = [100, 128]",
+            ),
+            (
+                serde_json::json!({ "precincts": [[1, 1]] }),
+                "a side of 1 is allowed only at resolution 0",
+            ),
+            (
+                serde_json::json!({ "precincts": [] }),
+                "precincts must not be empty",
+            ),
+        ] {
+            let refusal = checked(configuration).expect_err("must be refused");
+            assert!(refusal.contains(expected), "{refusal}");
+        }
+        // The JSON shape is still serde's to refuse.
+        assert!(checked(serde_json::json!({ "precincts": [[64]] })).is_err());
+        assert!(checked(serde_json::json!({ "precincts": null })).is_err());
+    }
+
+    #[test]
+    fn precincts_reach_the_htj2k_configuration() {
+        // One entry, and a per-resolution list: emitted as given, coarsest first.
+        let codecs = series(&["--chunks", "1,1,32,1024,1024", "--precincts", "256x256"]).unwrap();
+        let htj2k = codecs.as_array().unwrap().last().unwrap();
+        assert_eq!(htj2k["name"], "htj2k");
+        assert_eq!(
+            htj2k["configuration"],
+            serde_json::json!({
+                "xy_levels": 5, "reversible": true, "progression": "RPCL", "index": true,
+                "precincts": [[256, 256]]
+            })
+        );
+        let codecs = series(&[
+            "--axes",
+            "z,y,x",
+            "--chunks",
+            "32,256,256",
+            "--precincts",
+            "64x128,128X128, 256x256",
+        ])
+        .unwrap();
+        assert_eq!(
+            codecs.as_array().unwrap().last().unwrap()["configuration"]["precincts"],
+            serde_json::json!([[64, 128], [128, 128], [256, 256]])
+        );
+
+        // Without the flag there is no member, and another family ignores the flag.
+        let codecs = series(&["--chunks", "1,1,32,1024,1024"]).unwrap();
+        let configuration = &codecs.as_array().unwrap().last().unwrap()["configuration"];
+        assert!(configuration.get("precincts").is_none(), "{configuration}");
+        let with = series(&[
+            "--chunks",
+            "1,1,32,256,256",
+            "--family",
+            "nd-delta",
+            "--precincts",
+            "64x64",
+        ]);
+        let without = series(&["--chunks", "1,1,32,256,256", "--family", "nd-delta"]);
+        assert_eq!(with.unwrap(), without.unwrap());
+    }
+
+    #[test]
+    fn invalid_precincts_exit_with_the_builders_message() {
+        let refusal = |chunks: &str, precincts: &str| {
+            series(&[
+                "--axes",
+                "z,y,x",
+                "--chunks",
+                chunks,
+                "--precincts",
+                precincts,
+            ])
+            .expect_err("must be refused")
+        };
+        // The builder's own messages, which name the entry.
+        assert_eq!(
+            refusal("32,256,256", "100x128"),
+            "precincts[0] = [100, 128]: each side must be a power of two from 1 to 32768"
+        );
+        assert!(refusal("32,256,256", "64x64,1x64").starts_with("precincts[1] = [1, 64] applies"));
+        assert!(refusal("32,256,256", "65536x65536").starts_with("precincts[0] = [65536, 65536]"));
+        assert!(
+            refusal("32,256,256", "8x8,8x8,8x8,8x8,8x8,8x8,8x8")
+                .starts_with("precincts has 7 entries, but xy_levels = 5 gives 6 resolutions")
+        );
+        // Too long for the levels a small chunk plane gets: the emitted count is stated.
+        let lowered = refusal("16,64,64", "4x4,8x8,16x16,32x32,64x64");
+        assert!(
+            lowered.contains("lowers xy_levels from 5 to 3 for the 64 x 64 (y, x) chunk plane"),
+            "{lowered}"
+        );
+        assert!(lowered.contains("has at most 4"), "{lowered}");
+
+        // Values that are not `WxH` never reach the builder: the argument parser refuses them.
+        for malformed in [
+            "256",
+            "256x",
+            "x256",
+            "256x256x256",
+            "8x-8",
+            "",
+            "64x64,,128x128",
+        ] {
+            let message = refusal("32,256,256", malformed);
+            assert!(message.contains("expected WxH"), "{malformed:?}: {message}");
+        }
     }
 }

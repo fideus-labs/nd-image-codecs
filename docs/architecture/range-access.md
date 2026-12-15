@@ -68,42 +68,132 @@ requests (see [the `nd_lift` transform](./nd-transform.md)).
 
 ## Precincts: measured guidance for `region` plans
 
-Default precincts are **maximal** — one whole-plane precinct per resolution.
-Every packet then spans the full plane, so a `RangeIndex::region` plan
-degrades to the resolution prefix: it fetches *all* of resolutions
-`0..=level`, however small the viewport.
+Default precincts are **maximal**: one precinct, and so one packet, for each
+resolution of a plane up to 32768 samples a side. A `RangeIndex::region` plan
+over such a stream degrades to the resolution prefix: it fetches *all* of
+resolutions `0..=level`, however small the viewport.
 
-Measured on a 2048×2048 8-bit plane (5 levels, 527 KiB codestream), a
-256×256 viewport — 1.6 % of the area — plans:
+The `htj2k` codec's `precincts` member partitions each resolution into
+rectangles of a given size, one packet each, and a region plan then holds the
+headers and only the packets of the precincts the rectangle touches. Set it
+through the `codec_series` builder's `precincts` option
+([Codec Series](./codec-series.md)) or, for a single plane,
+`ndic compress --precincts`; the
+[codec specification](https://github.com/fideus-labs/nd-image-codecs/blob/main/spec/codecs/htj2k/README.md)
+defines the list.
 
-| `--level` | decoded size | bytes fetched | share of stream |
-| --- | --- | --- | --- |
-| 0 | 8×8 | 4.4 KiB | 0.8 % |
-| 1 | 16×16 | 9.5 KiB | 1.8 % |
-| 2 | 32×32 | 21.8 KiB | 4.1 % |
-| 3 | 64×64 | 51.6 KiB | 9.8 % |
+### What was measured
 
-Each plan is a **single** contiguous range (the RPCL prefix), so for
-thumbnails and low-`level` navigation maximal precincts are exactly right:
-minimal header overhead, one request, and the low resolutions are cheap
-regardless of viewport size. The cost only appears at *high* levels of
-*very large* planes, where the whole-plane packets dwarf the viewport — at
-`--level 3` above, a precinct-partitioned stream (256×256 precincts ⇒ four
-precincts at that resolution) would fetch roughly the viewport's share
-(~25 % of that resolution's packets, ~3 % of the stream) at the price of
-per-precinct packet headers (~1–2 % size overhead) and more, smaller
-ranges per plan.
+Every figure below comes from `ndic` on a generated 8-bit plane, coded with 5
+levels and 64×64 code-blocks. This script writes the plane:
 
-**Guidance:** stay with maximal precincts for chunked Zarr data — chunk
-planes (≤ 1024²) never accumulate enough high-resolution bytes for
-precincts to pay for their overhead, and maximal precincts are all the
-writer emits today (`EncodeParams::precincts` must be empty; writer-side
-precinct support lands with a later phase). The read side is already
-precinct-aware — the reader decodes explicit-precinct streams and
-`RangeIndex::region` plans tighten automatically over them — so once the
-writer lands, explicit precincts (256×256 at the finest two resolutions)
-will be the right choice for monolithic planes ≳ 4k² served for deep-zoom
-viewports.
+```python
+# python3 plane.py 2048 2048 plane.pgm
+import math, sys
+
+w, h = int(sys.argv[1]), int(sys.argv[2])
+samples = bytearray()
+for y in range(h):
+    for x in range(w):
+        ramp = (x + y) // 64
+        wave = int(40 * math.sin(x / 37) * math.cos(y / 53))
+        texture = (x * 73 + y * 151 + (x * y) % 97) % 16
+        samples.append((128 + ramp + wave + texture) % 256)
+with open(sys.argv[3], "wb") as f:
+    f.write(b"P5\n%d %d\n255\n" % (w, h) + bytes(samples))
+```
+
+and these commands give one row's two figures:
+
+```bash
+ndic compress -i plane.pgm -o maximal.j2c
+ndic compress -i plane.pgm -o precincts.j2c --precincts 256x256
+ndic index maximal.j2c --target region --rect 512,512,256,256 --level 5
+ndic index precincts.j2c --target region --rect 512,512,256,256 --level 5
+```
+
+### One viewport, every level
+
+The 2048×2048 plane is 2,449,803 bytes with maximal precincts (6 packets) and
+2,450,329 bytes with 256×256 precincts (87 packets): 526 bytes more, 0.02 %. A
+256×256 viewport at `(512, 512)`, 1.6 % of the area, plans:
+
+| `--level` | decoded size | maximal precincts | 256×256 precincts | ranges |
+| --- | --- | --- | --- | --- |
+| 0 | 8×8 | 4,239 B (0.2 %) | 4,488 B (0.2 %) | 1 |
+| 1 | 16×16 | 8,981 B (0.4 %) | 9,230 B (0.4 %) | 1 |
+| 2 | 32×32 | 27,685 B (1.1 %) | 27,934 B (1.1 %) | 1 |
+| 3 | 64×64 | 121,623 B (5.0 %) | 51,408 B (2.1 %) | 1 |
+| 4 | 128×128 | 579,004 B (23.6 %) | 80,108 B (3.3 %) | 2 |
+| 5 | 256×256 | 2,449,801 B (100 %) | 109,403 B (4.5 %) | 3 |
+
+The share is of the stream; the range count is for the precinct stream, and a
+maximal-precinct plan is always one range.
+
+- **Levels 0 to 2** are 64, 128 and 256 samples a side, one 256×256 precinct
+  each, so both streams plan the same prefix. The precinct stream's is 249
+  bytes longer: its `PLT` lists 87 packets, not 6.
+- **From level 3** the partition tells. At full resolution the plan is 4.5 % of
+  the stream where maximal precincts fetch all of it. It is not 1.6 %, because
+  resolutions 0 to 2 come whole and a precinct is fetched whole, at every
+  resolution, when the viewport touches any of it.
+- **Ranges stay few**: packets that are adjacent in the stream merge into one
+  range, and RPCL keeps a resolution's packets together.
+
+### Chunk-sized planes
+
+The same viewport size at full resolution, `--rect 256,256,256,256 --level 5`,
+on planes the size of a Zarr chunk:
+
+| plane | precincts | stream | region plan | ranges |
+| --- | --- | --- | --- | --- |
+| 1024×1024 | maximal | 612,701 B | 612,699 B | 1 |
+| 1024×1024 | 256×256 | 612,823 B | 88,443 B | 2 |
+| 1024×1024 | 128×128 | 613,136 B | 49,582 B | 4 |
+| 1024×1024 | 64×64 | 619,864 B | 42,396 B | 8 |
+| 512×512 | maximal | 152,988 B | 152,986 B | 1 |
+| 512×512 | 256×256 | 153,012 B | 65,444 B | 2 |
+| 512×512 | 128×128 | 153,086 B | 44,117 B | 4 |
+| 512×512 | 64×64 | 154,867 B | 40,250 B | 8 |
+
+Smaller precincts plan fewer bytes in more ranges, and each range is a request
+unless the client sends them as one multi-range request. The 64×64 rows are
+about 1.2 % larger than maximal: above resolution 0 a precinct covers half its size
+in each subband, so a 64×64 precinct holds 32×32 of a band and the 64×64
+code-blocks shrink to fit. A precinct of at least twice the code-block leaves
+the blocks alone, and then the partition costs only packet headers and `PLT`
+entries: 0.02 % for 256×256 and about 0.07 % for 128×128.
+
+### Guidance
+
+- **The default is unchanged**: maximal precincts, the same bytes as before the
+  member existed. Thumbnails, whole planes and whole chunks gain nothing from a
+  partition, and those are the reads the zarrs, zarr-python and zarrita codecs
+  in this repository make.
+- **Set `precincts` for a store that a client reads by region plan**: a viewer
+  that fetches a viewport of a plane larger than the viewport. `256x256` is a
+  sound first choice: about 0.02 % in size and two or three ranges a viewport.
+  Go down to `128x128` for viewports well under 256 samples. Below twice the
+  code-block, which is `128x128` for the default 64×64 blocks, the stream
+  itself grows: about 1.2 % at `64x64` here.
+- **One entry is usually enough.** It repeats at every resolution, and the low
+  resolutions of a plane fit inside one precinct anyway. A per-resolution list
+  matters when the coarse and fine resolutions should differ.
+- **A region plan is a fetch list.** `RangeIndex::region` selects packets by
+  intersection with the rectangle, and nothing in this repository decodes a
+  sparse set of packets: that is the client's part. The 5/3 synthesis of a
+  sample at the rectangle's edge also reads coefficients just across a precinct
+  boundary, so a client that needs exact edge samples plans a slightly larger
+  rectangle.
+- **On a chunk**, plan the plane first (`ndic index --target plane --z K`).
+  `RangeIndex::region` needs only that plane's headers
+  (`Codestream::parse_prefix`), and `Plan::shifted` moves its ranges to the
+  plane's offset in the chunk. `ndic index --target region` itself takes a
+  single codestream.
+- **PCRL and CPRL** order packets by position, so a precinct partition changes
+  their packet order. The reader decodes all five progressions with explicit
+  precincts. The builder emits RPCL, under which a thumbnail stays a prefix
+  whatever the partition.
 
 ## nd-zfp random access
 
