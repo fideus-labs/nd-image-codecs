@@ -148,9 +148,39 @@ fn a_short_stream_whose_finer_resolution_declares_a_huge_grid_is_refused() {
             );
         }
 
+        // A prefix of it is held to the same count when it shows the stream ends with the
+        // tile-part on hand: through `EOC`, or short of it under `TNsot = 1`. Under `TNsot = 0`
+        // more tile-parts may follow, and short of the `EOC` an open-ended (`Psot = 0`)
+        // tile-part may run on, so then only resolution 0's packet must be on hand.
+        let sot = cs.first_tile_offset;
+        let mut unstated = m.clone();
+        unstated[sot + 11] = 0; // TNsot
+        let mut open = m.clone();
+        open[sot + 6..sot + 10].fill(0); // Psot
+        for (bytes, refused) in [
+            (&m[..], true),
+            (&m[..m.len() - 2], true),
+            (&open[..], true),
+            (&unstated[..unstated.len() - 2], false),
+            (&open[..open.len() - 2], false),
+        ] {
+            let result = Codestream::parse_prefix(bytes)
+                .expect("prefix parses")
+                .decode_to_resolution(0);
+            match result {
+                Err(e) if refused => assert!(
+                    e.to_string().contains("packet body truncated"),
+                    "{progression:?}: {e}"
+                ),
+                Ok(decoded) if !refused => {
+                    assert_eq!((decoded.width, decoded.height), (1024, 1024));
+                }
+                other => panic!("{progression:?}, {} bytes: {other:?}", bytes.len()),
+            }
+        }
+
         // `Psot` raised to declare a 512 MiB tile-part, a byte a packet and more: the prefix
         // of a stream that long. The bytes on hand hold resolution 0's packet.
-        let sot = cs.first_tile_offset;
         m[sot + 6..sot + 10].copy_from_slice(&0x2000_0000u32.to_be_bytes());
         let prefix = Codestream::parse_prefix(&m).expect("prefix parses");
         let decoded = prefix

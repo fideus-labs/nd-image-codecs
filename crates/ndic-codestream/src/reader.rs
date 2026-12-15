@@ -67,9 +67,10 @@ pub struct Codestream<'a> {
     /// For a [`Codestream::parse_prefix`] of a truncated stream this is the
     /// *declared* extent (from `Psot`), which may exceed the bytes on hand.
     total_len: usize,
-    /// Whether every tile-part's body extent is known: from `Psot`, or for an
-    /// open-ended (`Psot == 0`) tile-part from the `EOC` it runs to. Only a
-    /// prefix that stops inside an open-ended tile-part leaves it unknown.
+    /// Whether the body bytes of the *whole* stream are known: `EOC` closed it,
+    /// or every tile-part `TNsot` counts is on hand and none is open-ended
+    /// (`Psot == 0`). A prefix that stops before a later tile-part, or inside
+    /// an open-ended one, leaves it unknown.
     extent_known: bool,
     /// The `SIZ` marker.
     pub siz: Siz,
@@ -201,7 +202,7 @@ impl<'a> Codestream<'a> {
         // ---- tile-parts ------------------------------------------------
         let mut tile_parts: Vec<TilePart> = Vec::new();
         let total_len;
-        let mut extent_known = true;
+        let mut reached_eoc = false;
         // The declared full-stream extent from the tile-parts on hand:
         // `Psot`-carrying tile-parts end at a known byte and the last one is
         // followed by `EOC`; an open-ended (`Psot == 0`) tile-part in a
@@ -237,6 +238,7 @@ impl<'a> Codestream<'a> {
             };
             if marker == markers::EOC {
                 total_len = pos + 2;
+                reached_eoc = true;
                 break;
             }
             if marker != markers::SOT {
@@ -283,7 +285,6 @@ impl<'a> Codestream<'a> {
                 if strict || data.ends_with(&markers::EOC.to_be_bytes()) {
                     data.len().saturating_sub(2)
                 } else {
-                    extent_known = false;
                     data.len()
                 }
             } else {
@@ -300,6 +301,14 @@ impl<'a> Codestream<'a> {
             });
             pos = body_end;
         }
+        // A strict parse always ends at `EOC`. A prefix knows the whole extent
+        // only when the tile-part set is complete (`TNsot == 0` states no
+        // count) and each one declared its length.
+        let extent_known = reached_eoc
+            || (tile_parts.iter().all(|tp| tp.sot.psot != 0)
+                && tile_parts
+                    .first()
+                    .is_some_and(|tp| usize::from(tp.sot.tnsot) == tile_parts.len()));
 
         Ok(Self {
             data,
@@ -517,11 +526,14 @@ impl<'a> Codestream<'a> {
         };
 
         // Every packet is at least one byte (the empty-packet bit). So the
-        // tile-parts declare a byte at least for every packet of the stream,
-        // and the packets of resolutions `0..=max_res` are on hand, prefix or
-        // not. Both are checked before anything is allocated, so a short
-        // stream whose header declares a huge precinct grid is refused,
-        // whichever resolution is asked for.
+        // packets of resolutions `0..=max_res` are on hand, prefix or not, and
+        // when the whole stream's extent is known its tile-parts declare a
+        // byte at least for every packet. Both are checked before anything is
+        // allocated, so a short stream whose header declares a huge precinct
+        // grid is refused, whichever resolution is asked for. A prefix missing
+        // later tile-parts is held to the on-hand check alone: the packets it
+        // visits each take a byte on hand, and the planes are sized for
+        // `max_res` only.
         let declared = self
             .tile_parts
             .iter()

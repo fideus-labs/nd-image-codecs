@@ -174,6 +174,83 @@ fn prefixes_decode_under_every_progression() {
     }
 }
 
+/// `stream`, a single-tile-part stream with no `TLM`, with its packet body re-wrapped as two
+/// tile-parts that split at body offset `cut`. Both `SOT`s state `tnsot` tile-parts.
+fn split_tile_parts(stream: &[u8], cut: usize, tnsot: u8) -> Vec<u8> {
+    let cs = Codestream::parse(stream).unwrap();
+    assert!(cs.tlm.is_empty() && cs.tile_parts.len() == 1);
+    let body = &stream[cs.tile_parts[0].body.clone()];
+    let mut out = stream[..cs.first_tile_offset].to_vec();
+    for (tpsot, part) in [&body[..cut], &body[cut..]].into_iter().enumerate() {
+        let psot = u32::try_from(12 + 2 + part.len()).unwrap(); // SOT segment, SOD, body
+        out.extend_from_slice(&[0xFF, 0x90, 0x00, 0x0A, 0x00, 0x00]); // SOT, Lsot, Isot 0
+        out.extend_from_slice(&psot.to_be_bytes());
+        out.extend_from_slice(&[u8::try_from(tpsot).unwrap(), tnsot, 0xFF, 0x93]); // .., SOD
+        out.extend_from_slice(part);
+    }
+    out.extend_from_slice(&[0xFF, 0xD9]); // EOC
+    out
+}
+
+/// A stream split into tile-parts by resolution, the layout third-party encoders write, with
+/// precincts small enough that the whole stream has more packets than the first tile-part has
+/// bytes. A prefix that ends with the first tile-part decodes the resolutions it holds, whether
+/// `TNsot` says more tile-parts follow or does not say: the tile-parts after it are not on hand,
+/// so their packets are not held against the bytes it declares.
+#[test]
+fn a_prefix_of_the_first_tile_parts_decodes_the_resolutions_they_hold() {
+    let (width, height, levels, last) = (256, 256, 5, 1u8);
+    let samples = gradient(width, height);
+    let plane = CoeffPlane::new(&samples, width, height).unwrap();
+    let params = EncodeParams {
+        xy_levels: levels,
+        precincts: vec![[4, 4]],
+        ..EncodeParams::default()
+    };
+    let indexed = encode_image(&[plane], SampleType::U8, &params).unwrap();
+    let cs = Codestream::parse(&indexed).unwrap();
+    let spans = cs.packet_index().unwrap();
+    // Under RPCL resolutions 0..=last end where the first packet of the next one begins.
+    let cut = spans.iter().find(|s| s.res > last).unwrap().offset - cs.tile_parts[0].body.start;
+    assert!(spans.len() > cut, "{} packets, {cut} bytes", spans.len());
+
+    let plain = encode_image(
+        &[plane],
+        SampleType::U8,
+        &EncodeParams {
+            emit_tlm_plt: false,
+            ..params
+        },
+    )
+    .unwrap();
+    let reference = Codestream::parse(&plain).unwrap();
+    for tnsot in [0, 2] {
+        let split = split_tile_parts(&plain, cut, tnsot);
+        let cs = Codestream::parse(&split).unwrap();
+        assert_eq!(cs.tile_parts.len(), 2);
+        for r in 0..=levels {
+            assert_eq!(
+                cs.decode_to_resolution(r).unwrap().comps,
+                reference.decode_to_resolution(r).unwrap().comps,
+                "TNsot {tnsot}, R{r}"
+            );
+        }
+        let first_end = cs.tile_parts[1].offset;
+        let prefix = Codestream::parse_prefix(&split[..first_end]).unwrap();
+        assert_eq!(prefix.tile_parts.len(), 1);
+        assert_eq!(
+            prefix.decode_to_resolution(last).unwrap().comps,
+            reference.decode_to_resolution(last).unwrap().comps,
+            "TNsot {tnsot}"
+        );
+        // The next resolution's packets are in the tile-part the prefix does not hold.
+        assert!(
+            prefix.decode_to_resolution(last + 1).is_err(),
+            "TNsot {tnsot}"
+        );
+    }
+}
+
 /// The prefix really is a prefix: fetching the planned bytes of the lowest
 /// resolution is far smaller than the stream.
 #[test]
