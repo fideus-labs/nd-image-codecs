@@ -273,6 +273,9 @@ export interface Htj2kConfig {
 /** The largest precinct side, in samples: `PPx` and `PPy` are four-bit exponents. */
 const MAX_PRECINCT_SIDE = 32768;
 
+/** The most decomposition levels a `COD` can declare (T.800 `SPcod`). */
+const MAX_XY_LEVELS = 32;
+
 /** A value as it reads in an error message. */
 function shown(value: unknown): string {
   try {
@@ -295,8 +298,10 @@ function shown(value: unknown): string {
  * plane. It only changes the message for a list that is too long, so that it
  * says why fewer entries apply.
  *
- * @throws Error for a value that is not a list of pairs of integers, an empty
- *   list, more than `xyLevels + 1` entries, a side that is not a power of two
+ * @throws Error for an `xyLevels` that is not an integer from 0 to 32, which
+ *   is checked first, so the per-resolution checks run at most 33 times; and
+ *   for a value that is not a list of pairs of integers, an empty list, more
+ *   than `xyLevels + 1` entries, a side that is not a power of two
  *   from 1 to 32768, or a side of 1 that applies above resolution 0, directly
  *   or through the repeat rule.
  */
@@ -305,6 +310,10 @@ function checkPrecincts(
   xyLevels: number,
   lowered?: { requested: number; height: number; width: number },
 ): [number, number][] {
+  // The builder takes `xyLevels` unchecked, and a `NaN` would skip every check below.
+  if (!Number.isInteger(xyLevels) || xyLevels < 0 || xyLevels > MAX_XY_LEVELS) {
+    throw new Error(`xy_levels must be an integer in 0..=${MAX_XY_LEVELS}, got ${xyLevels}`);
+  }
   if (!Array.isArray(precincts)) {
     throw new Error(`precincts must be a list of [width, height] pairs, got ${shown(precincts)}`);
   }

@@ -507,6 +507,17 @@ mod tests {
         // Three levels give four resolutions.
         assert!(refusal(vec![[64, 64]; 5]).contains("precincts has 5 entries"));
         assert!(!tmp("unwritten.j2c").exists());
+
+        // More levels than `COD` declares, with or without precincts and however long the list:
+        // `inspect` would refuse the stream, so `compress` must not write it.
+        let level_bound = "xy_levels must be an integer in 0..=32, got 33";
+        args.levels = 33;
+        for precincts in [None, Some(vec![[256, 256]]), Some(vec![[256, 256]; 34])] {
+            args.precincts = precincts;
+            let message = compress(&args).expect_err("must be refused").to_string();
+            assert!(message.contains(level_bound), "{message}");
+        }
+        assert!(!tmp("unwritten.j2c").exists());
     }
 
     #[test]

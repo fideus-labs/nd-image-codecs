@@ -432,6 +432,37 @@ def test_invalid_precincts_are_refused_when_the_codec_is_created(
         assert reason in str(excinfo.value), excinfo.value
 
 
+@pytest.mark.parametrize("xy_levels", [33, 1.5, 10**18, -1, True, "5"])
+def test_precincts_need_a_level_count_from_0_to_32(xy_levels: object) -> None:
+    """The precinct rules run once per resolution, so the level count, as given, comes first.
+
+    The plain :class:`Htj2k` checks nothing else about its levels: a fraction used to be
+    truncated for the check and written as given, and a huge count to run the check that many
+    times.
+    """
+    from nd_image_codecs import Htj2k
+
+    configuration = {"xy_levels": xy_levels, "precincts": [[16, 16]]}
+    for create in (
+        lambda: Htj2kCodec(**configuration),
+        lambda: Htj2kCodec.from_dict({"name": "htj2k", "configuration": configuration}),
+        lambda: Htj2k(**configuration),
+        lambda: Htj2k.from_config(configuration),
+    ):
+        with pytest.raises(ValueError, match=r"^htj2k: xy_levels must be"):
+            create()
+    # The bound itself is valid, and what is written is what was checked.
+    configuration = {"xy_levels": 32, "precincts": [[16, 16]]}
+    assert Htj2k.from_config(configuration).to_dict()["configuration"] == {
+        "xy_levels": 32,
+        "reversible": True,
+        "progression": "RPCL",
+        "index": True,
+        "precincts": [[16, 16]],
+    }
+    assert Htj2kCodec(**configuration).to_dict() == Htj2k(**configuration).to_dict()
+
+
 def test_a_null_precincts_member_is_refused() -> None:
     """Absent is how "unset" is spelled in metadata; ``null`` is not a list."""
     from nd_image_codecs import Htj2k

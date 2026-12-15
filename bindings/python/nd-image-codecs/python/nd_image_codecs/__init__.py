@@ -121,7 +121,9 @@ class Htj2k:
     ``precincts`` sets the encoder's precinct sizes: ``[width, height]`` pairs
     in samples, one per resolution, coarsest first, the last one repeated for
     every finer resolution. ``None`` is maximal precincts and leaves the
-    member out of the metadata. An invalid list raises :class:`ValueError`.
+    member out of the metadata. An invalid list raises :class:`ValueError`,
+    and so does an ``xy_levels`` that is not an integer from 0 to 32 when a
+    list is given.
     """
 
     name = "htj2k"
@@ -142,7 +144,8 @@ class Htj2k:
         self.precincts: list[list[int]] | None = None
         if precincts is not None:
             try:
-                self.precincts = _check_precincts(precincts, int(xy_levels))
+                # `xy_levels` as given, not `int(xy_levels)`: what is checked is what is written.
+                self.precincts = _check_precincts(precincts, xy_levels)
             except ValueError as err:
                 raise ValueError(f"htj2k: {err}") from None
 

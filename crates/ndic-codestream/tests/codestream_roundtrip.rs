@@ -393,6 +393,67 @@ fn invalid_precincts_are_refused() {
 }
 
 #[test]
+fn thirty_two_levels_are_written_and_thirty_three_refused() {
+    let samples = synthetic(40, 24, 11, SampleType::U8);
+    let encode = |levels: u8, precincts: &[[u32; 2]]| {
+        let plane = CoeffPlane::new(&samples, 40, 24).unwrap();
+        let params = EncodeParams {
+            precincts: precincts.to_vec(),
+            ..params(levels)
+        };
+        encode_image(&[plane], SampleType::U8, &params)
+    };
+    // `COD` declares at most 32 levels: a stream with 32 parses and decodes, and with explicit
+    // precincts carries one exponent pair per resolution.
+    for precincts in [&[][..], &[[1, 1], [2, 2]], &[[4, 4]; 33]] {
+        let stream = encode(32, precincts).expect("32 levels");
+        let cs = Codestream::parse(&stream).expect("parse");
+        assert_eq!(cs.cod.decomps, 32);
+        assert_eq!(
+            cs.cod.precincts.len(),
+            if precincts.is_empty() { 0 } else { 33 }
+        );
+        assert_eq!(
+            cs.decode().expect("decode").comps[0],
+            samples,
+            "{precincts:?}"
+        );
+    }
+    // 33 is refused before anything is written, with or without precincts, however long the
+    // list: a reader would refuse the `COD`.
+    for precincts in [&[][..], &[[256, 256]], &[[256, 256]; 34]] {
+        match encode(33, precincts) {
+            Err(Error::InvalidArgument { message }) => {
+                assert_eq!(message, "xy_levels must be an integer in 0..=32, got 33");
+            }
+            other => panic!("{precincts:?}: expected a refusal, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn precincts_plt_cannot_index_are_refused_before_coding() {
+    // 64 components of 512 x 512 with 1 x 1 precincts and no decomposition: one packet per
+    // sample, 16,777,216 in all, past the 256 x 64,999 one-byte entries `PLT` can hold. The
+    // components share one plane, so the test allocates 1 MiB, and the refusal comes from the
+    // geometry, so no block is coded.
+    let samples = vec![0i32; 512 * 512];
+    let comps = vec![CoeffPlane::new(&samples, 512, 512).unwrap(); 64];
+    let params = EncodeParams {
+        precincts: vec![[1, 1]],
+        ..params(0)
+    };
+    match encode_image(&comps, SampleType::U8, &params) {
+        Err(Error::InvalidArgument { message }) => assert_eq!(
+            message,
+            "the precincts give 16777216 packets, more than the 16639744 the PLT segments of \
+             one tile-part can index; use larger precincts, or write no PLT index"
+        ),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+#[test]
 fn truncated_streams_error_not_panic() {
     let samples = synthetic(32, 32, 5, SampleType::U8);
     let plane = CoeffPlane::new(&samples, 32, 32).unwrap();

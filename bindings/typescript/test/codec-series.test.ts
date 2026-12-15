@@ -135,6 +135,23 @@ describe("codecSeries precincts option", () => {
       { precincts: [[0, 64]] },
       "precincts[0] = [0, 64]: each side must be a power of two from 1 to 32768",
     ],
+    // The level count is checked first, as the builder emits it. Rust's `u8`
+    // rules these out. A `NaN` would otherwise skip every check after it.
+    [
+      [32, 256, 256],
+      { xyLevels: 1.5, precincts: [[128, 128]] },
+      "xy_levels must be an integer in 0..=32, got 1.5",
+    ],
+    [
+      [32, 256, 256],
+      { xyLevels: -1, precincts: [[128, 128]] },
+      "xy_levels must be an integer in 0..=32, got -1",
+    ],
+    [
+      [32, 256, 256],
+      { xyLevels: Number.NaN, precincts: [[3, 3]] },
+      "xy_levels must be an integer in 0..=32, got NaN",
+    ],
     [
       [32, 256, 256],
       { precincts: [[100, 128]] },

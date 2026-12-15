@@ -26,6 +26,14 @@ use crate::markers::{
 use crate::packet::{BandBlocks, CodedBlock, packet_header};
 use crate::quant::Quant;
 
+/// The most bytes the writer puts in one `PLT` payload, the `Zplt` byte included, keeping each
+/// segment within its 16-bit length.
+const PLT_PAYLOAD_MAX: usize = 65_000;
+
+/// The most packets one tile-part's `PLT` segments can index: 256 of them (`Zplt` is one
+/// byte), each holding at most `PLT_PAYLOAD_MAX - 1` one-byte entries.
+const MAX_INDEXED_PACKETS: usize = 256 * (PLT_PAYLOAD_MAX - 1);
+
 /// Encodes one or more equally-sized component planes into a codestream.
 ///
 /// Components are coded independently (no colour transform), losslessly
@@ -33,8 +41,10 @@ use crate::quant::Quant;
 ///
 /// # Errors
 /// [`Error::InvalidArgument`] on inconsistent inputs, including precinct
-/// sizes [`precinct_exponents`] refuses; [`Error::Unsupported`] for parameter
-/// combinations the writer does not support (9/7, multiple layers).
+/// sizes or a level count [`precinct_exponents`] refuses, and precincts that
+/// give more packets than `PLT` can index when `emit_tlm_plt` is set;
+/// [`Error::Unsupported`] for parameter combinations the writer does not
+/// support (9/7, multiple layers).
 pub fn encode_image(
     comps: &[CoeffPlane<'_>],
     dtype: SampleType,
@@ -93,6 +103,7 @@ pub fn encode_image_with_depth(
     let levels = params.xy_levels;
     // Empty for maximal precincts, otherwise one `(PPx, PPy)` per resolution. Every exponent
     // above resolution 0 is at least 1, which the band-coordinate halving below relies on.
+    // This also refuses more levels than `COD` can declare, with or without precincts.
     let precincts = precinct_exponents(&params.precincts, levels)?;
     let (cbw, cbh) = (
         usize::from(params.code_block.0),
@@ -162,6 +173,28 @@ pub fn encode_image_with_depth(
         wavelet: 1,
         precincts,
     };
+    if params.emit_tlm_plt {
+        // Every packet takes at least one byte of `PLT`, so small precincts on a large plane can
+        // need more entries than the tile-part's `PLT` segments hold. Counted from the geometry,
+        // so such a stream is refused before any block is coded rather than after.
+        let packets = (0..=levels)
+            .map(|r| {
+                let (ppx, ppy) = cod.precinct_exp(r);
+                let (nx, ny) = precinct_grid(width, height, levels, r, ppx, ppy);
+                nx.saturating_mul(ny)
+            })
+            .fold(0usize, usize::saturating_add)
+            .saturating_mul(comps.len());
+        if packets > MAX_INDEXED_PACKETS {
+            return Err(Error::InvalidArgument {
+                message: format!(
+                    "the precincts give {packets} packets, more than the {MAX_INDEXED_PACKETS} \
+                     the PLT segments of one tile-part can index; use larger precincts, or \
+                     write no PLT index"
+                ),
+            });
+        }
+    }
 
     // ---- per-component wavelet transform + block coding ---------------
     let mut resolutions: Vec<Vec<Vec<BandBlocks>>> = Vec::new(); // [comp][res][band]
@@ -249,7 +282,7 @@ pub fn encode_image_with_depth(
             while end < packet_lengths.len() {
                 let bits = 32 - (packet_lengths[end] | 1).leading_zeros() as usize;
                 let vlen = bits.div_ceil(7);
-                if payload_len + vlen > 65_000 {
+                if payload_len + vlen > PLT_PAYLOAD_MAX {
                     break;
                 }
                 payload_len += vlen;

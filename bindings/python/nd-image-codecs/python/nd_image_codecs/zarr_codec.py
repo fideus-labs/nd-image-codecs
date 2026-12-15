@@ -182,7 +182,7 @@ class Htj2kCodec(ArrayBytesCodec):
             raise ValueError(f"htj2k: unknown progression order {self.progression!r}")
         if self.precincts is not None:
             try:
-                pairs = check_precincts(self.precincts, int(self.xy_levels))
+                pairs = check_precincts(self.precincts, self.xy_levels)
             except ValueError as err:
                 raise ValueError(f"htj2k: {err}") from None
             # Tuples, so the frozen dataclass stays hashable: zarr hashes its codecs.
