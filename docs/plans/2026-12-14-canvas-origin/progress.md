@@ -147,7 +147,7 @@ The plan is in `task_plan.md`, the evidence in `findings.md`.
 
 ### Phase 5: OpenJPH interop and committed fixtures
 
-- **Status:** in_progress
+- **Status:** complete
 - Actions taken:
   - The tools were already built in `target/tools/openjph` (OpenJPH 0.33, commit `27f647d`).
   - `tests/openjph_interop.rs`: three new tests. They passed on their first run, so the
@@ -160,8 +160,54 @@ The plan is in `task_plan.md`, the evidence in `findings.md`.
     (600x300, 517x6, 300x9), explicit precincts under LRCP and RLCP as well as RPCL, block
     sizes {8,4} and {128,32}, a three-component image under each of the five orders, and
     3x1 at (7, 0). The tile-count cases also cover `-tile_size {40,22}` (1x2 tiles).
+  - Four OpenJPH-made streams committed under `fixtures/codestreams/`, each written twice to
+    check that `ojph_compress` is deterministic and expanded with `ojph_expand` to check the
+    round trip: 37x21 at (5, 3), 876 bytes; 44x26 at (38, 26) with 8x4 blocks and 8x8 then
+    16x16 precincts, 1588 bytes, 20 packets; 40x24 at (32760, 32765) under PCRL, 1098
+    bytes; 1x21 at (5, 0), 154 bytes. The byte offsets their `.md` siblings state were read
+    back from the files by a script.
+  - `tests/fixtures.rs`: four new tests. Full decodes against the closed form and every
+    reduced resolution against a pyramid built with the scalar `forward_53_at` and
+    `inverse_53_at`; the reduced sizes `ojph_expand -skip_res` writes; the 24 tile-grid
+    origins of the (5, 3) stream by header rewrite, each also made two tiles wide by one
+    sample less of tile width and then refused; every single-byte corruption (four values
+    per byte) and every truncation of the four streams without a panic.
+  - Deviation, a fourth fixture. The plan had three. The 1x21 stream at (5, 0) is the only
+    one in CI with a resolution of no sample (0x6 and 0x11) and with one-sample lines at an
+    odd coordinate, which the reader's early return and the halving rule exist for.
+  - Deviation, the precinct fixture's origin. It was first written at `-image_offset {6,10}`
+    as the interop matrix has it. A mutation check then showed a hole: with the reader's
+    precinct index taken relative to the resolution's first precinct, all six fixture tests
+    still passed, because (6, 10) lies inside the first 16x16 precinct at every resolution.
+    `tests/canvas_origin.rs` did fail under that mutation (two tests), so CI was not blind,
+    but only through maximal precincts. The fixture is now at `{38,26}`: its resolutions
+    start at precinct (2, 1), (1, 0), (0, 0) and (0, 0), and the mutation fails
+    `openjph_streams_at_a_canvas_origin_decode_to_their_image`. The other mutation, the
+    transform told that the region starts at (0, 0), fails the same test.
+  - Finding, not fixed here: the corruption test panicked once, with "attempt to add with
+    overflow" in `synthesize_row_odd`, on the (5, 3) stream with the `QCD` exponent of one
+    band (byte 82) raised to 31. The cause is not the origin. An exponent of 31 lets a block
+    carry magnitudes up to 2^31, and the inverse transform lifts in plain 32-bit arithmetic,
+    which panics where overflow is checked (debug and test builds) and wraps where it is not
+    (the release profile). `dwt::inverse_53` and `dwt::simd::inverse_53`, which this branch
+    does not edit, panic the same way on a plane filled with 2^30, `i32::MAX` or
+    `i32::MIN`, at 8x8, 7x5 and 300x3. The at-origin OpenJPH streams tried (37x21, 38x22,
+    40x24, 36x20, every value at every `QCD` byte) did not panic, by the luck of their
+    data. A complete fix makes the decode direction wrap on purpose, which means the scalar
+    tails inside `mod neon` and `mod avx2`, the portable kernels, `synthesize_row`, the
+    scalar `syn_53`, and the reader's inverse RCT and level shift: existing kernel code that
+    this task is to leave alone, for a defect of any origin. So it is reported for a
+    follow-up issue and the new odd-origin functions keep the arithmetic of the functions
+    beside them. The corruption test does not decode a stream that declares more than 16
+    magnitude bits (the fixtures declare 10), which keeps its claim true: under that bound
+    the few levels of these images cannot overflow.
 - Files created/modified:
   - `crates/ndic-codestream/tests/openjph_interop.rs`
+  - `crates/ndic-codestream/tests/fixtures.rs`
+  - `fixtures/codestreams/ojph-origin-odd-37x21.j2c` and `.j2c.md`
+  - `fixtures/codestreams/ojph-origin-even-precincts-44x26.j2c` and `.j2c.md`
+  - `fixtures/codestreams/ojph-origin-straddle-pcrl-40x24.j2c` and `.j2c.md`
+  - `fixtures/codestreams/ojph-origin-empty-resolution-1x21.j2c` and `.j2c.md`
 
 ### Phase 6: Benchmark, documentation, gates
 
@@ -218,6 +264,12 @@ Results of the implementation go below this line.
 | `cargo test -p ndic-codestream --test openjph_interop -- --nocapture` | OpenJPH `27f647d` | no `skipping:` line, bit-exact | 5 passed. "canvas origin: 49 ojph_compress streams decoded bit-exactly, 123 decodes compared with OpenJPH 27f647d (full and -skip_res)"; "tile grid: 7 single-tile ojph_compress streams decoded bit-exactly, 17 decodes compared"; "several tiles: 4 ojph_compress streams refused as unsupported"; no `skipping:` line | pass |
 | Interop mutation check | transform at origin (0, 0); precinct index relative to the grid | the interop tests fail | 2 tests fail; 1 test fails; file restored | pass |
 | `cargo clippy --workspace --all-targets`, `cargo fmt --all --check` | after Phase 4 | clean | clean | pass |
+| `cargo test -p ndic-codestream --test fixtures` | the four committed OpenJPH streams | all pass | 6 passed (2 before) | pass |
+| Fixture mutation check | transform at origin (0, 0); precinct index relative to the grid | a fixture test fails | 1 test fails; 0 fail with the first precinct fixture, 1 fails with the one at (38, 26); file restored | pass after the fixture was regenerated |
+| `cargo test -p ndic-codestream --test canvas_origin` under the relative-precinct mutation | our own streams moved by whole maximal precincts | fails | 2 tests fail; file restored | pass |
+| `dwt::inverse_53`, `dwt::simd::inverse_53` on a plane of 2^30, `i32::MAX`, `i32::MIN` | 8x8, 7x5, 300x3, one level, debug build | no panic | "attempt to add with overflow" in all 18 calls | fail, not from this branch, reported |
+| `cargo test -p ndic-codestream` | after Phase 5 | all pass | 56 lib, 6 canvas_origin, 7 roundtrip, 1 corpus, 6 fixtures, 3 malformed, 5 interop, 5 range_plans | pass |
+| `cargo test -p ndic-codestream --test openjph_interop -- --nocapture` | rerun after Phase 5 | no `skipping:` line | same three lines as above, 5 passed | pass |
 
 ## Error Log
 
@@ -225,16 +277,21 @@ Results of the implementation go below this line.
 |-----------|-------|---------|------------|
 | 2026-12-14 | `gh issue view 36` printed nothing in its default format | 1 | `gh issue view 36 --json title,body,comments` |
 | 2026-12-14 | `ojph_compress -num_decomps 0` does not round-trip in OpenJPH itself, at any origin | 1 | Not ours; the interop matrix uses 1 level or more |
+| 2026-12-15 | Two expectations in the new transform tests were wrong | 1 | Checked by hand, fixed the tests |
+| 2026-12-15 | A shell `cd` into `target/tools/openjph` stayed in effect for later commands | 1 | Every command now starts from `/workspace` |
+| 2026-12-15 | Commit message said "34" reduced cases where there are 26 | 1 | Amended before anything was pushed |
+| 2026-12-15 | "attempt to add with overflow" in `synthesize_row_odd` from the corruption test | 1 | Traced to 32-bit lifting on a `QCD` exponent of 31, at any origin; reported, test scoped (Phase 5 above) |
+| 2026-12-15 | The fixture tests passed with the precinct index made relative | 1 | Regenerated the precinct fixture at (38, 26) |
 
 ## 5-Question Reboot Check
 
 | Question | Answer |
 |----------|--------|
-| Where am I? | Phase 1 is complete and the plan is approved with one revision (any tile-grid origin for a single tile). Phase 2 has not started. |
-| Where am I going? | Phases 2 to 7: transform, geometry, reader and range, interop and fixtures, benchmark and docs, delivery |
+| Where am I? | Phases 1 to 5 are complete. Phase 6 is next. |
+| Where am I going? | Phase 6 (benchmark rows, `bench-ab.sh`, documentation, gates) and Phase 7 (acceptance criteria, delivery) |
 | What's the goal? | Decode single-tile HT codestreams at a non-zero canvas origin bit-exactly as OpenJPH does, and close issue #36 |
 | What have I learned? | See findings.md |
-| What have I done? | Research and the plan. No source change. |
+| What have I done? | The transform at an origin, the geometry on the reference grid, the reader, the range plans, the CLI line, the interop matrix and the committed fixtures. See the phases above. |
 
 ---
 

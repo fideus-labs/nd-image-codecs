@@ -26,13 +26,12 @@ fixtures and the benchmark are as approved.
 
 ## Next Step
 
-Phase 5, the fixtures: commit three OpenJPH-made streams under `fixtures/codestreams/` with
-their `.md` siblings and decode them in `tests/fixtures.rs`. The interop items of Phase 5 are
-done.
+Phase 6: register the two `transform/dwt53_inv_2048` benchmark rows, run
+`scripts/bench-ab.sh`, then the documentation pages and the gates.
 
 ## Current Phase
 
-Phase 5 (Phases 1 to 4 are complete)
+Phase 6 (Phases 1 to 5 are complete)
 
 ## Context
 
@@ -287,20 +286,27 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       `decode`, with "tile" in the message.
 - [x] The test prints how many streams it verified. Run it with `--nocapture` and keep the
       output: no `skipping:` line, the count, and the OpenJPH commit, for progress.md and the PR.
-- [ ] Commit three OpenJPH-made streams of about 1 KB under `fixtures/codestreams/`, each with a
+- [x] Commit three OpenJPH-made streams of about 1 KB under `fixtures/codestreams/`, each with a
       `.md` sibling giving the image formula, the exact `ojph_compress` command and the OpenJPH
       commit: an odd origin with 3 levels; an even origin with explicit precincts and small
       blocks; a straddling origin under PCRL. `tests/fixtures.rs` decodes them to the closed
       form and checks every reduced resolution against a pyramid built with the scalar
       `forward_53_at` / `inverse_53_at`. This is what CI runs, since CI has no OpenJPH.
-- [ ] `tests/fixtures.rs`, the tile-grid origin at an odd image origin, in CI: the odd-origin
+      Amended while implementing (see progress.md): a fourth stream of 154 bytes, a 1x21
+      image at (5, 0) whose two lower resolutions are empty, is committed as well; and the
+      precinct stream is at `-image_offset {38,26}`, not `{6,10}`, so that its upper
+      resolutions do not start in precinct 0.
+- [x] `tests/fixtures.rs`, the tile-grid origin at an odd image origin, in CI: the odd-origin
       fixture is the 37x21 image at `-image_offset {5,3}`. Its four tile-grid fields are
       rewritten in memory to every tile-grid origin `SIZ` allows, `0..=5` by `0..=3`, with the
       smallest single tile. Each of the 24 streams must decode to the samples of the committed
-      file at every resolution. (2, 1) is the case of the review. No fourth fixture is
-      committed: the interop test above shows that such a rewrite is what OpenJPH itself
-      writes.
-- **Status:** in_progress
+      file at every resolution. (2, 1) is the case of the review. No fixture is committed
+      for a tile-grid origin: the interop test above shows that such a rewrite is what
+      OpenJPH itself writes.
+- [x] Added while implementing: `tests/fixtures.rs` corrupts every byte of the four streams
+      and truncates them at every length; nothing may panic. Streams that declare more than
+      16 magnitude bits are left out (see the finding on 32-bit lifting in findings.md).
+- **Status:** complete
 
 ### Phase 6: Benchmark, documentation, gates
 
@@ -453,12 +459,18 @@ it and are stated here so they are not silent:
 | Geometry takes a `Canvas`, old signatures removed | Extents depend on absolute coordinates; a width cannot carry them |
 | Range paths tested with our own streams moved by a `SIZ` patch | OpenJPH writes no `PLT`, so its streams cannot reach `packet_index` |
 | Interop uses 1 level or more | OpenJPH does not round-trip its own 0-level output on the test image, at any origin |
+| A fourth committed stream, for an empty resolution | Without it CI never takes the reader's early return for a resolution of no sample, nor a one-sample line at an odd coordinate. 154 bytes |
+| The precinct fixture sits at (38, 26), past the first 16x16 precinct | At (6, 10) every resolution started in precinct 0, and the fixture tests still passed with the reader's precinct index made relative. Measured by mutation; see progress.md |
+| The overflow of the 32-bit inverse lifting on hostile magnitudes is not fixed here | It is the same at any origin, in code this branch does not edit, and a full fix edits the scalar tails inside `mod neon` and `mod avx2`. Reported for a follow-up issue |
 
 ## Errors Encountered
 
 | Error | Attempt | Resolution |
 | --- | --- | --- |
 | `gh issue view 36` printed nothing in its default format | 1 | Used `--json title,body,comments` |
+| Two expectations of my own transform tests were wrong (a `level_span` value, the details of a ramp at an odd start) | 1 | Fixed the tests after checking by hand; the code was right |
+| The new corruption test panicked: "attempt to add with overflow" in `synthesize_row_odd`, on the odd fixture with the `QCD` exponent at byte 82 set to 31 | 1 | Not an origin defect: `dwt::inverse_53` and `dwt::simd::inverse_53` panic the same way on a plane of 2^30. Left as it is and reported; the test does not decode a stream that declares more than 16 magnitude bits |
+| With the reader's precinct index made relative, the fixture tests still passed | 1 | The precinct fixture started in precinct 0 at every resolution. Regenerated at (38, 26); the mutation now fails `openjph_streams_at_a_canvas_origin_decode_to_their_image` |
 
 ## Notes
 
