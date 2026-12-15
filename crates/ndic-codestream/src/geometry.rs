@@ -157,8 +157,19 @@ impl Band {
     /// block outside the grid has no sample.
     #[must_use]
     pub fn block_rect(&self, bx: usize, by: usize, cbw: usize, cbh: usize) -> BlockRect {
-        let (xs, xe) = clip_cell(self.tbx0 / cbw + bx, cbw, self.tbx0, self.tbx0 + self.w);
-        let (ys, ye) = clip_cell(self.tby0 / cbh + by, cbh, self.tby0, self.tby0 + self.h);
+        // Saturating: a cell past the index range clips to an empty one all the same.
+        let (xs, xe) = clip_cell(
+            (self.tbx0 / cbw).saturating_add(bx),
+            cbw,
+            self.tbx0,
+            self.tbx0 + self.w,
+        );
+        let (ys, ye) = clip_cell(
+            (self.tby0 / cbh).saturating_add(by),
+            cbh,
+            self.tby0,
+            self.tby0 + self.h,
+        );
         BlockRect {
             x: xs - self.tbx0,
             y: ys - self.tby0,
@@ -550,9 +561,23 @@ mod tests {
         assert_eq!(rect(0, 0), (0, 0, 6, 2));
         assert_eq!(rect(1, 1), (6, 2, 8, 4));
         assert_eq!(rect(2, 2), (14, 6, 5, 4));
-        // A block past the grid has no sample, and asking for it does not panic.
+        // A block past the grid has no sample.
         assert_eq!(rect(3, 3), (19, 10, 0, 0));
-        assert_eq!(rect(usize::MAX, usize::MAX), (19, 10, 0, 0));
+        // Nor does one at the end of the index range, even where the band's first block is
+        // a later cell of the partition: HL of [40, 80)^2 at one level is [20, 40) x [20, 40),
+        // whose 8 x 8 blocks are the cells 2 to 4.
+        let far = Canvas {
+            x0: 40,
+            y0: 40,
+            x1: 80,
+            y1: 80,
+        };
+        let hl = bands_of_resolution(far, 1, 1)[0];
+        assert_eq!((hl.tbx0, hl.tby0, hl.grid(8, 8)), (20, 20, (3, 3)));
+        for (bx, by) in [(usize::MAX, 0), (0, usize::MAX), (usize::MAX, usize::MAX)] {
+            let r = hl.block_rect(bx, by, 8, 8);
+            assert_eq!(r.w * r.h, 0, "block ({bx}, {by}): {r:?}");
+        }
     }
 
     #[test]

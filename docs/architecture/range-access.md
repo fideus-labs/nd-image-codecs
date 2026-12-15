@@ -66,7 +66,10 @@ A codestream's image can start anywhere on the JPEG 2000 reference grid (see
 - `dims()` is the size of the image and `origin()` is `(XOsiz, YOsiz)`.
 - The `rect` of `RangeIndex::region` is **relative to the image's first
   sample**, as a viewer addresses pixels. The plan puts it on the reference
-  grid itself, where the precincts are.
+  grid itself, where the precincts are, and clips it to the image: the
+  precincts it selects and its `decoded_size` are those of the part inside.
+  A `rect` that starts past the image's last column or row is an
+  `InvalidArgument`.
 - The size a thumbnail decodes to follows the grid: resolution `r` of `N`
   levels is `ceil(x1 / 2^(N-r)) - ceil(x0 / 2^(N-r))` samples wide, which can
   differ by one from halving the width. `thumbnail(max_px)` picks its

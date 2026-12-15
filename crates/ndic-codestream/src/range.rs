@@ -461,7 +461,8 @@ impl RangeIndex {
     /// the decoded image wherever the image sits on the reference grid. The
     /// precincts themselves are cells of the reference grid, so the same
     /// `rect` selects different packets for the same image at another
-    /// origin.
+    /// origin. The rectangle is clipped to the image: a `rect` that reaches
+    /// past it selects the precincts, and plans the size, of the part inside.
     ///
     /// With the writer's default maximal precincts every resolution is one
     /// whole-plane precinct, so the plan degrades to the resolution prefix;
@@ -470,7 +471,7 @@ impl RangeIndex {
     ///
     /// # Errors
     /// See [`Codestream::packet_index`]; [`Error::InvalidArgument`] for an
-    /// empty `rect`.
+    /// empty `rect` or one that starts past the image's last column or row.
     pub fn region(cs: &Codestream<'_>, rect: (u32, u32, u32, u32), level: u8) -> Result<Plan> {
         let (rx, ry, rw, rh) = rect;
         if rw == 0 || rh == 0 {
@@ -481,14 +482,24 @@ impl RangeIndex {
         let levels = cs.cod.decomps;
         let max_res = level.min(levels);
         let spans = cs.packet_index()?;
-        // The rectangle on the reference grid, where the precinct partitions live. `rect`
-        // arrives from CLI arguments: sums may exceed u32, so the coordinates, the last
-        // ones inclusive, are computed in u64.
+        // The rectangle on the reference grid, where the precinct partitions live, clipped
+        // to the image. `rect` arrives from CLI arguments: sums may exceed u32, so the
+        // coordinates, the last ones inclusive, are computed in u64.
         let canvas = cs.canvas();
         let x_start = canvas.x0 as u64 + u64::from(rx);
         let y_start = canvas.y0 as u64 + u64::from(ry);
-        let x_end = x_start + u64::from(rw) - 1;
-        let y_end = y_start + u64::from(rh) - 1;
+        let (last_x, last_y) = (canvas.x1 as u64 - 1, canvas.y1 as u64 - 1);
+        if x_start > last_x || y_start > last_y {
+            return Err(Error::InvalidArgument {
+                message: alloc::format!(
+                    "region rectangle starts at ({rx}, {ry}), outside the {}x{} image",
+                    canvas.width(),
+                    canvas.height()
+                ),
+            });
+        }
+        let x_end = (x_start + u64::from(rw) - 1).min(last_x);
+        let y_end = (y_start + u64::from(rh) - 1).min(last_y);
 
         // Main header + every tile-part header.
         let mut ranges: Vec<ByteRange> = ByteRange::of(0, cs.first_tile_offset as u64)

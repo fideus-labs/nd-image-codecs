@@ -86,6 +86,8 @@ ndic index out.jph --target region --rect 128,128,256,256 --level 1
 `--rect` is `x,y,w,h` in pixels of the image, counted from its first sample,
 also when the codestream places the image away from the origin of the JPEG
 2000 reference grid. `ndic inspect` prints that origin when it is not (0, 0).
+A rectangle that reaches past the image is clipped to it; one that starts
+past it is an error.
 
 `--target thumbnail-3d` plans a low-resolution, low-pass-z preview of an
 `ndht` chunk instead; it reads the chunk's `nd_lift` configuration from

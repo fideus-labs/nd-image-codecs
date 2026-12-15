@@ -314,13 +314,25 @@ fn region_sizes_at_an_odd_origin_start_at_the_first_sample() {
     let cs = Codestream::parse(&moved).unwrap();
     assert_eq!(cs.packet_index().unwrap().len(), 4);
     let size = |rect, level| RangeIndex::region(&cs, rect, level).unwrap().decoded_size;
-    // The whole image at each level is that resolution, 18x10 and not 19x11 one level down.
+    // The whole image at each level is that resolution, 18x10 and not 19x11 one level down,
+    // and so is a rectangle that reaches past it.
     for level in 0..=3 {
         let region = cs.canvas().resolution(3, level);
-        assert_eq!(
-            size((0, 0, 37, 21), level),
-            [region.height() as u64, region.width() as u64],
-            "L{level}"
+        let want = [region.height() as u64, region.width() as u64];
+        assert_eq!(size((0, 0, 37, 21), level), want, "L{level}");
+        assert_eq!(size((0, 0, 1000, 1000), level), want, "L{level}");
+    }
+    // At the far edge the rectangle is clipped to the image: columns 30 to 36, at 35 to 41
+    // on the grid, are 17 to 20 one level down, of a resolution that ends at 21.
+    assert_eq!(size((30, 0, 20, 5), 3), [5, 7]);
+    assert_eq!(size((30, 0, 20, 5), 2), [2, 4]);
+    for rect in [(37, 0, 1, 1), (0, 21, 1, 1)] {
+        assert!(
+            matches!(
+                RangeIndex::region(&cs, rect, 3),
+                Err(Error::InvalidArgument { .. })
+            ),
+            "{rect:?}"
         );
     }
     // The first sample, at (5, 3), maps to (2, 1) one level down, before that resolution's
