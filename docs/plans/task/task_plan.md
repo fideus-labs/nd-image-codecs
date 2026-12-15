@@ -539,15 +539,17 @@ What planning found (details and file references are in [findings.md](./findings
   Record what passed and what was skipped (A8).
 - [x] Run every command in A18 and record each result in progress.md.
 - [x] Run `scripts/bench-ab.sh --filter htj2k/` and record the comparison (A17).
-- [x] Add the three public API additions to `CHANGELOG.md` under Unreleased,
-  💥 Breaking Changes, each with its migration: the `Htj2kConfig` field and the
-  `SeriesSpec` field (`..Default::default()`, `SeriesSpec::new`), and the `SeriesError`
-  variant (a wildcard arm).
+- [x] Add the public API changes to `CHANGELOG.md` under Unreleased,
+  💥 Breaking Changes, each with its migration: the `EncodeParams::precincts` type
+  (`[width, height]`), the `Htj2kConfig` field and the `SeriesSpec` field
+  (`..Default::default()`, `SeriesSpec::new`), and the `SeriesError` variant (a wildcard
+  arm).
 - [x] Tick each acceptance criterion with its evidence, as the earlier plans in
   `docs/plans/` do. Leave unticked any that is not met, with the reason.
 - [x] Propose the commit message: `feat(zarr)!: accept precinct sizes in the htj2k
   configuration and the codec_series builder`, with a `BREAKING CHANGE:` footer naming the
-  three additions.
+  changed field type, the three additions with their migrations, and the new refusals
+  (the footer is what commitizen puts in the release body).
 - **Status:** complete
 
 ## Size and split

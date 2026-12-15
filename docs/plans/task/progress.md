@@ -460,13 +460,25 @@ Docs: the htj2k specification and schema, the codec-series, codestream and
 byte-range pages (the last with figures measured on a described plane), and
 the usage pages.
 
-BREAKING CHANGE: three additions to public Rust types.
-`ndic_zarr::htj2k::Htj2kConfig` and `ndic_zarr::series::SeriesSpec` each have
-a new field, `precincts`, and `ndic_zarr::series::SeriesError` has a new
-variant, `InvalidPrecincts`. Migration: end a struct literal of `Htj2kConfig`
-in `..Default::default()`, build a `SeriesSpec` with `SeriesSpec::new`, or
-add `precincts: None` to either; add an arm for `InvalidPrecincts`, or a
-wildcard arm, to an exhaustive `match` on `SeriesError`.
+BREAKING CHANGE: precinct support changes one public Rust field type, adds
+two fields and an enum variant, and refuses two inputs that were accepted
+before. `ndic_core::EncodeParams::precincts` is now
+`Vec<[u32; 2]>`, was `Vec<(u16, u16)>`; the writer refused every non-empty
+list until now, so `vec![]` still compiles. Migration: write each size as
+`[width, height]`. `ndic_zarr::htj2k::Htj2kConfig` and
+`ndic_zarr::series::SeriesSpec` each have a new field, `precincts`.
+Migration: end a struct literal of `Htj2kConfig` in `..Default::default()`,
+build a `SeriesSpec` with `SeriesSpec::new`, or add `precincts: None` to
+either. `ndic_zarr::series::SeriesError` has a new variant,
+`InvalidPrecincts`. Migration: add an arm for it, or a wildcard arm, to an
+exhaustive `match`. `ndic_codestream::encode_image` and
+`ndic compress --levels` refuse more than 32 decomposition levels with
+`Error::InvalidArgument`, where they used to write a `COD` no reader
+accepts; `ndic series --validate-codec` validates an `htj2k` object as the
+codec does, so it also refuses an `xy_levels` above 32 and an unknown
+`progression`. Array metadata that carries `precincts` is refused by the
+Rust and Python codecs of 0.3 and earlier; removing the member from
+`zarr.json` is a metadata-only edit that makes the array readable to them.
 
 Address: https://github.com/fideus-labs/nd-image-codecs/issues/38
 ```
