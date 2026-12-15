@@ -4,18 +4,39 @@
 
 The `htj2k` codec accepts an optional `precincts` list in its configuration and writes those
 sizes to each plane's `COD` marker segment, in Rust, Python and TypeScript alike, so a
-region of a plane can be fetched as a few contiguous byte ranges. Output without the member
-stays byte-identical. Addresses
+region of a plane can be fetched as a few contiguous byte ranges. The `codec_series` builder
+takes the same list as a named option in all three of its implementations and in
+`ndic series`, so a user sets precincts where they set every other option. Output without
+the option stays byte-identical. Addresses
 [issue #38](https://github.com/fideus-labs/nd-image-codecs/issues/38).
 
 ## Next Step
 
-Start Phase 2: add `precinct_exponents` to `crates/ndic-codestream/src/writer.rs` with its
+Start Phase 2: add `precinct_exponents` to `crates/ndic-core/src/params.rs` with its
 refusal tests, then replace the writer's hard-coded exponent 15.
 
 ## Current Phase
 
-Phase 2 (pending). Phase 1, discovery and planning, is complete. Nothing is implemented.
+Phase 2 (pending). Phase 1, discovery and planning, is complete, including the revision the
+plan gate asked for. Nothing is implemented.
+
+## Plan-gate revision (2026-12-15)
+
+The first draft left a `precincts` option on the `codec_series` builder out of scope and
+had users add the member to the builder's output by hand. The reviewer rejected that: the
+option is to be a first-class part of the builder. This revision adopts the feedback in
+full and contests none of it. What changed:
+
+- The builder option is in scope: see "The builder option", criteria A11 to A14, and the
+  new Phase 5.
+- `precinct_exponents` moves from the codestream writer to `ndic-core`, because the builder
+  is now its third caller and the builder must stay free of codec crates.
+- The Python and TypeScript validation each become one helper shared by the codec class and
+  the builder.
+- The usage pages set precincts through the builder, not by editing its output.
+- The builder lowers `xy_levels` for small chunk planes, so a list can be too long for the
+  plane it is built for. The plan refuses that case. Open question 3 gives the
+  alternatives.
 
 ## Context
 
@@ -36,8 +57,13 @@ What planning found (details and file references are in [findings.md](./findings
   packet ordering the reader uses now and appears to be stale, but no test shows that.
 - The configuration is parsed in three places (Rust serde, a Python dataclass, a TypeScript
   class) and specified in `spec/codecs/htj2k/`.
+- The `codec_series` builder is written three times (Rust, pure Python, pure TypeScript)
+  and emits a fixed four-member `htj2k` configuration. It lowers `xy_levels` for a small
+  chunk plane. A fixture matrix, three matrix tests, `check-series-equality.py` and the
+  cross-validation suite pin it. Six places map the builder's options by name, and each
+  must learn the new one.
 
-### The interface
+### The codec member
 
 ```json
 { "name": "htj2k",
@@ -56,22 +82,46 @@ What planning found (details and file references are in [findings.md](./findings
 - An empty list, or one with more than `xy_levels + 1` entries, is refused.
 - The member affects encoding only. A decoder takes the partition from each codestream.
 
+### The builder option
+
+| Where | How it is set |
+| --- | --- |
+| Rust | `spec.precincts = Some(vec![[256, 256]])` on `SeriesSpec` |
+| Python | `codec_series(axes, chunk_shape, dtype, "nd-lift-ht", precincts=[[256, 256]])` |
+| TypeScript | `codecSeries(axes, chunkShape, dtype, "nd-lift-ht", { precincts: [[256, 256]] })` |
+| CLI | `ndic series --chunks 1,1,32,1024,1024 --precincts 256x256` |
+| `ndic zarr write` spec file | `"options": { "precincts": [[256, 256]] }` |
+
+- The option is unset by default. Unset, the builder emits what it emits today, with no
+  `precincts` member.
+- It means what the codec member means. The builder copies the list into the `htj2k`
+  configuration unchanged.
+- It applies to the nd-lift-ht family. nd-delta and nd-zfp ignore it, as they ignore
+  `xy_levels`.
+- The builder checks the list when it builds the series, with the codec's rules, against
+  the `xy_levels` it emits. That is the requested value, lowered for a small chunk plane.
+  A builder therefore never emits a configuration the codec refuses.
+- So a list with more entries than the emitted levels allow is refused, even when the
+  requested `xy_levels` would have allowed it. The message gives the emitted level count,
+  the chunk plane and the most entries allowed. A list of one entry never becomes too
+  long.
+
 ### Out of scope
 
-- Changing the default. Maximal precincts stay the default.
-- A `precincts` option on the `codec_series` builder. A user adds the member to the
-  builder's output. A builder option means three implementations and a regenerated fixture
-  matrix, and is a follow-up.
+- Changing a default. The codec keeps maximal precincts, and the builder emits `precincts`
+  only when asked. It does not pick sizes from the chunk shape.
 - Decoding a region from a sparse set of packets. `RangeIndex::region` plans the byte
   ranges; nothing in the repository decodes them, before or after this change.
 - Lossy coding, multiple quality layers, tiles.
 
 ## Acceptance Criteria
 
-- [ ] A1. With no `precincts`, encoder output does not change. The committed fixtures
+- [ ] A1. With no `precincts`, nothing changes. The committed fixtures
   `tiny-chunk-2x16x16-mixed.ndht`, `tiny-chunk-4x8x8.ndht`, `tiny-gradient-8x8.j2c` and
   `tiny-gradient-8x8.jph` are untouched, and the Rust, Python and TypeScript tests that
-  re-encode the first pass unmodified.
+  re-encode the first pass unmodified. Every case that
+  `fixtures/codec-series/matrix.json` and `fixtures/cross-validation/cases.json` hold at
+  the merge base is still there with the same content.
 - [ ] A2. A stream encoded with `EncodeParams::precincts` set parses to a `COD` with `Scod`
   bit 0 set and exactly `xy_levels + 1` exponent pairs: entry `i` for resolution `i`, the
   last entry repeated. `packet_index()` returns one packet per precinct per component.
@@ -86,12 +136,13 @@ What planning found (details and file references are in [findings.md](./findings
   the finest level selects exactly the packets whose precinct intersects the rectangle, and
   fetches fewer bytes than the resolution prefix. The existing maximal-precinct test passes
   unchanged.
-- [ ] A6. Invalid sizes are refused with `Error::InvalidArgument` and a message naming the
-  entry: a side of 0, a side that is not a power of two, a side above 32768, a side of 1
+- [ ] A6. The codec refuses invalid sizes with `Error::InvalidArgument` and a message naming
+  the entry: a side of 0, a side that is not a power of two, a side above 32768, a side of 1
   above resolution 0 (directly or through the repeat rule), and more entries than
   resolutions. The codec configuration also refuses an empty list. The zarrs codec, the
   Python codec and the TypeScript codec each refuse these when the codec is created, and
-  the JSON schema rejects the ones it can express.
+  the JSON schema rejects the ones it can express. Python and TypeScript, whose types do
+  not enforce it, also refuse an entry that is not a pair of integers.
 - [ ] A7. OpenJPEG decodes precinct-partitioned planes bit-exactly for each of the five
   progression orders, in a test that runs in CI's `python` job
   (`imagecodecs.jpeg2k_decode`). The test checks that `Scod` bit 0 is set in the stream it
@@ -103,31 +154,56 @@ What planning found (details and file references are in [findings.md](./findings
   is a run of the corpus conformance suite.
 - [ ] A9. `precincts` round-trips through codec metadata in zarrs (`configuration()`),
   zarr-python (`to_dict` and `from_dict`) and TypeScript (`toDict`), and is absent from all
-  three when unset. An array written through zarr-python with `precincts` in its `htj2k`
-  codec reads back equal, and its `zarr.json` carries the member.
+  three when unset. An array written through zarr-python with a pipeline from
+  `codec_series(..., precincts=...)` reads back equal, and its `zarr.json` carries the
+  member.
 - [ ] A10. A new committed fixture, a chunk encoded with `precincts`, is reproduced
   byte-for-byte by the Rust, Python and TypeScript encoders.
-- [ ] A11. `ndic compress --precincts` writes a stream that `ndic expand` restores exactly
+- [ ] A11. The builder takes `precincts` in Rust (`SeriesSpec::precincts`), Python (the
+  `precincts` keyword) and TypeScript (`precincts` in the options), and `ndic series` takes
+  `--precincts`. Set, with the nd-lift-ht family, the emitted `htj2k` configuration carries
+  the list unchanged, including when the builder lowers `xy_levels`. Unset, or with another
+  family, the output has no `precincts` member.
+- [ ] A12. The builder refuses, in all three implementations and through `ndic series`:
+  the invalid sizes of A6, an empty list, and a list with more entries than the levels the
+  builder emits allow, including one the requested `xy_levels` would have allowed. Rust
+  returns `SeriesError::InvalidPrecincts`, Python raises `ValueError`, TypeScript throws
+  `Error`, and `ndic series` exits non-zero. The message for the last case states the
+  emitted level count.
+- [ ] A13. The fixture matrix holds the builder cases and error cases Phase 5 lists. The
+  Rust, Python and TypeScript matrix tests and `scripts/ci/check-series-equality.py` pass
+  on it. The zarrs codec and `spec/codecs/htj2k/schema.json` accept every `htj2k`
+  configuration in it (`accepts_every_series_builder_configuration` and
+  `test_spec_schemas.py`).
+- [ ] A14. A cross-validation case built with the option passes
+  `scripts/ci/check-cross-validation.py`: zarrs, zarr-python and zarrita each write the
+  array, each reads all three stores, and the stored chunks are byte-identical. One recorded
+  check shows the case's chunk holds codestreams, not stored planes, with `Scod` bit 0 set.
+- [ ] A15. `ndic compress --precincts` writes a stream that `ndic expand` restores exactly
   and `ndic inspect` reports with the sizes given. `ndic index --target region` on it
   plans fewer bytes than on the same image compressed without the flag.
-- [ ] A12. The specification defines the member: pair order, resolution order, the repeat
+- [ ] A16. The specification defines the member: pair order, resolution order, the repeat
   rule, units, bounds, that it is encoder-side, and how the convention differs from
-  OpenJPEG's `-c`. `schema.json` has it. `docs/architecture/range-access.md` no longer says
-  writer support is pending, and every figure it gives for explicit precincts was measured
-  with this implementation on an input the page describes. The usage pages show how to set
-  the member, and `scripts/ci/check-usage-docs.py` passes.
-- [ ] A13. Two benchmarks for an explicit-precinct plane (encode and decode) are
+  OpenJPEG's `-c`. `schema.json` has it. `docs/architecture/codec-series.md` lists the
+  builder option and states what happens when the builder lowers `xy_levels`.
+  `docs/architecture/range-access.md` no longer says writer support is pending, and every
+  figure it gives for explicit precincts was measured with this implementation on an input
+  the page describes. The usage pages set precincts through the builder, and
+  `scripts/ci/check-usage-docs.py`, which runs their snippets, passes.
+- [ ] A17. Two benchmarks for an explicit-precinct plane (encode and decode) are
   registered, and `scripts/bench-ab.sh --filter htj2k/` reports no regression on the
   existing `htj2k/` benchmarks.
-- [ ] A14. These pass: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`
+- [ ] A18. These pass: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets`
   with and without `--features ndic-zarr/zarrs,ndic-lift/serde`;
   `cargo test --workspace --features ndic-zarr/zarrs,ndic-lift/serde`;
   `cargo check -p ndic-zarr -p ndic-core --target wasm32-unknown-unknown`; the Python
   tests; the TypeScript tests; `python3 scripts/ci/check-docs-toc.py`;
   `cd docs && npm run check`; `python3 scripts/ci/check-series-equality.py`;
   `python3 scripts/ci/check-cross-validation.py`.
-- [ ] A15. No JPEG 2000 Part 2 marker is emitted or parsed, no `unsafe` is added, and no
-  new error enum is added.
+- [ ] A19. No JPEG 2000 Part 2 marker is emitted or parsed, no `unsafe` is added, and no
+  new error enum is added. The builder stays pure metadata: `series.rs` names nothing from
+  `ndic-codestream` or `ndic-htj2k`, and `check-series-equality.py` still runs the Python
+  and TypeScript builders from their source trees, with no native module and no WASM core.
 
 ## Phases
 
@@ -139,6 +215,8 @@ What planning found (details and file references are in [findings.md](./findings
 - [x] Check OpenJPH's and OpenJPEG's precinct conventions against their sources
 - [x] Check what the sandbox can build and run
 - [x] Write findings.md and this plan
+- [x] Plan-gate revision: map the `codec_series` builder and what pins it, and bring the
+  builder option into scope
 - **Status:** complete
 
 ### Phase 2: Writer and reader (`ndic-core`, `ndic-codestream`)
@@ -146,17 +224,19 @@ What planning found (details and file references are in [findings.md](./findings
 - [ ] `crates/ndic-core/src/params.rs`: rewrite the comment on `EncodeParams::precincts`
   to state the units, `(width, height)`, the resolution order, the repeat rule and the
   bounds. The type does not change.
-- [ ] `crates/ndic-codestream/src/writer.rs`: add
-  `pub fn precinct_exponents(sizes: &[(u16, u16)], levels: u8) -> Result<Vec<(u8, u8)>>`.
-  It returns an empty list for an empty input and otherwise `levels + 1` exponent pairs
-  with the repeat rule applied. It refuses, with `Error::InvalidArgument` naming the entry
-  index and its value, each case in A6.
-- [ ] In `encode_image_with_depth`: replace the refusal of non-empty `precincts` with that
-  call; build the `Cod` before block coding, with `scod` bit 0 set and the exponent list
-  filled when precincts are explicit; read every exponent through `cod.precinct_exp(r)` in
-  place of the five hard-coded uses of 15 (two `effective_cb` calls, `precinct_grid`, the
-  `packet_sequence` closure, and the band-coordinate `pp`); pass the x and y
-  band-coordinate exponents separately to `precinct_block_range`.
+- [ ] Same file: add `precinct_exponents(sizes, xy_levels) -> Result<Vec<(u8, u8)>>`,
+  exported from the crate root. Sizes are `u32` pairs, so the upper bound is checked here
+  and not by each caller. It returns an empty list for an empty input and otherwise
+  `xy_levels + 1` exponent pairs with the repeat rule applied. It refuses, with
+  `Error::InvalidArgument` naming the entry index and its value, each case in A6. Unit
+  tests cover each refusal and the repeat rule.
+- [ ] `crates/ndic-codestream/src/writer.rs`, `encode_image_with_depth`: replace the
+  refusal of non-empty `precincts` with that call; build the `Cod` before block coding,
+  with `scod` bit 0 set and the exponent list filled when precincts are explicit; read
+  every exponent through `cod.precinct_exp(r)` in place of the five hard-coded uses of 15
+  (two `effective_cb` calls, `precinct_grid`, the `packet_sequence` closure, and the
+  band-coordinate `pp`); pass the x and y band-coordinate exponents separately to
+  `precinct_block_range`.
 - [ ] `crates/ndic-codestream/src/reader.rs`: remove the PCRL/CPRL refusal from
   `check_supported`. Correct the module comment's supported scope.
 - [ ] Correct the comments that say the writer is maximal-only: the module comment of
@@ -180,18 +260,17 @@ What planning found (details and file references are in [findings.md](./findings
 - [ ] `crates/ndic-zarr/src/htj2k.rs`: add
   `precincts: Option<Vec<[u32; 2]>>` to `Htj2kConfig` with
   `#[serde(default, skip_serializing_if = "Option::is_none")]`, and `None` in `Default`.
-- [ ] `Htj2kConfig::validate`: refuse an empty list and a side above 32768, then call
-  `precinct_exponents` with `xy_levels`. Messages start `htj2k: precincts`.
+- [ ] `Htj2kConfig::validate`: refuse an empty list, then call `precinct_exponents` with
+  `xy_levels`. Messages start `htj2k: precincts`.
 - [ ] `Htj2kConfig::encode_params`: fill `EncodeParams::precincts`.
 - [ ] Tests in `htj2k.rs`: a chunk with precincts round-trips with and without the index;
   each `prefix[r]` of its index decodes resolution `r`; the default configuration
   serializes to the same four members as before; `[[256, 256]]` round-trips through serde;
   the refusals of A6.
 - [ ] `crates/ndic-zarr/tests/htj2k_zarrs.rs`: `precincts` in
-  `configuration_round_trips_through_metadata`; refusal at codec creation; an array round
-  trip through the zarrs pipeline with `precincts`.
+  `configuration_round_trips_through_metadata`; refusal at codec creation.
 - [ ] `spec/codecs/htj2k/README.md`: a `precincts` row in the parameter table; a
-  "Precincts" section stating everything in A12; a second example; remove "custom
+  "Precincts" section stating everything in A16; a second example; remove "custom
   precincts" from the not-implemented list; a changelog entry saying the member needs no
   new container version and that a reader that predates the member rejects metadata that
   carries it, as the unknown-member rule requires.
@@ -207,14 +286,18 @@ What planning found (details and file references are in [findings.md](./findings
 
 - [ ] `bindings/python/nd-image-codecs/src/lib.rs`: `htj2k_encode` takes
   `precincts: Option<Vec<[u32; 2]>>`, default `None`, and passes it to `Htj2kConfig`.
-- [ ] `zarr_codec.py`, `Htj2kCodec`: a `precincts` field, `None` by default, normalized to
-  a tuple of tuples in `__post_init__` so the codec stays hashable; the checks of A6;
-  `to_dict` writes the member only when set; `_encode_single` passes it.
+- [ ] Python: one private helper in the pure-Python package that checks a `precincts`
+  list against a level count (the rules of A6, plus the empty list) and returns it as a
+  list of two-element lists. It imports neither `zarr` nor the native module, because
+  Phase 5's builder calls it too.
+- [ ] `zarr_codec.py`, `Htj2kCodec`: a `precincts` field, `None` by default, checked by
+  that helper and stored as a tuple of tuples in `__post_init__` so the codec stays
+  hashable; `to_dict` writes the member only when set; `_encode_single` passes it.
 - [ ] `__init__.py`, `Htj2k`: the same member in the constructor, `to_dict` and
   `from_config`.
 - [ ] `bindings/typescript/src/index.ts`: `precincts?: [number, number][]` on the
-  `Htj2kConfig` interface; the checks of A6 in the `Htj2k` constructor; `toDict` writes the
-  member only when set.
+  `Htj2kConfig` interface; one check function with the same rules, called by the `Htj2k`
+  constructor and, in Phase 5, by `codecSeries`; `toDict` writes the member only when set.
 - [ ] Create `fixtures/codestreams/tiny-chunk-32x32-precincts.ndht` from `encode_chunk`
   (the Python binding is the shortest route), once Phase 2's tests pass: shape `(32, 32)`,
   `uint16`, sample `i` holding `(i * 7) mod 4096`, `xy_levels: 2`,
@@ -223,8 +306,8 @@ What planning found (details and file references are in [findings.md](./findings
 - [ ] Pin the fixture three times: `precinct_chunk_fixture_is_byte_stable` in
   `htj2k_zarrs.rs`, and the matching tests in `test_htj2k_roundtrip.py` and
   `htj2k.test.ts` (A10).
-- [ ] `test_htj2k_roundtrip.py`: the zarr-python array of A9; metadata round trip with and
-  without the member; `hash()` of a codec with precincts; the refusals of A6.
+- [ ] `test_htj2k_roundtrip.py`: metadata round trip with and without the member; `hash()`
+  of a codec with precincts; the refusals of A6.
 - [ ] `test_imagecodecs_interop.py`: the OpenJPEG test of A7, parametrized over the five
   progressions.
 - [ ] `htj2k.test.ts`: `toDict` with and without the member; the refusals of A6; a WASM
@@ -233,17 +316,72 @@ What planning found (details and file references are in [findings.md](./findings
   `npm run build:wasm`, `npm run build`, `npm test` in `bindings/typescript`.
 - **Status:** pending
 
-### Phase 5: CLI and benchmarks (`ndic-cli`, `bench/`)
+### Phase 5: The `codec_series` builder option (Rust, Python, TypeScript, `ndic series`)
 
-- [ ] `crates/ndic-cli/src/commands.rs`: `ndic compress --precincts WxH[,WxH...]`, parsed
-  with `parse_wxh`. The help text states the order (coarsest resolution first) and the
-  repeat rule.
+- [ ] `crates/ndic-zarr/src/series.rs`: `SeriesSpec::precincts: Option<Vec<[u32; 2]>>`,
+  `None` in `SeriesSpec::new`; a `SeriesError::InvalidPrecincts(String)` variant. In the
+  nd-lift-ht arm, compute the emitted `xy_levels` first, refuse an empty list, check the
+  list with `ndic_core::precinct_exponents` against the emitted levels, and add
+  `precincts` to the configuration only when set. When the list is too long because the
+  levels were lowered, the message states the emitted level count, the chunk plane and the
+  most entries allowed. The other families do not read the field. Update the module
+  comment and `SeriesSpec`'s field comments.
+- [ ] Unit tests in `series.rs`: the list is emitted unchanged; it is emitted unchanged
+  when the levels are lowered; unset emits no member; nd-delta and nd-zfp ignore it; each
+  refusal of A12, with the too-long-after-lowering message checked.
+- [ ] `bindings/python/.../__init__.py`, `codec_series`: a `precincts` keyword, `None` by
+  default, checked with Phase 4's helper against the emitted levels. It accepts lists or
+  tuples and emits lists, so the output equals its own JSON form. Document it in the
+  docstring.
+- [ ] `bindings/typescript/src/index.ts`: `precincts?: [number, number][]` on
+  `CodecSeriesOptions`, checked with Phase 4's function against the emitted levels.
+- [ ] `crates/ndic-cli/src/main.rs`: `ndic series --precincts WxH[,WxH...]`, parsed with
+  `parse_wxh`. The help text states the order (coarsest resolution first) and the repeat
+  rule. Tests beside the existing `series` tests: the flag reaches the configuration, and
+  a bad list exits with the builder's message.
+- [ ] `crates/ndic-cli/src/zarr_io.rs`: `precincts` in `CaseOptions`, passed to the spec,
+  so `ndic zarr write` accepts the option under the name the fixtures use.
+- [ ] Teach the other option mappers the name: `spec_from_case` in
+  `crates/ndic-zarr/tests/series_matrix.rs`, `toOptions` in
+  `bindings/typescript/test/codec-series.test.ts`, `series_args` and the inline `toOpts`
+  in `scripts/ci/check-series-equality.py`, and `builderOptions` in
+  `bindings/typescript/scripts/zarrita-io.mts`.
+- [ ] `scripts/gen-series-fixtures.py`, option cases, each nd-lift-ht `uint16` on `zyx`
+  chunks `32x256x256` unless noted: one entry (`[[128, 128]]`); a short per-resolution
+  list (`[[32, 32], [64, 64], [128, 128]]`); a full six-entry list (`yx`, `512x512`); a
+  non-square entry (`[[64, 128]]`); lowered levels (`16x64x64`, `[[16, 16], [32, 32]]`,
+  emitted with `xy_levels: 3`); size 1 at resolution 0 (`xy_levels: 0`, `[[1, 1]]`); and
+  nd-zfp `float32` with the option, which emits no member.
+- [ ] Same file, error cases: an empty list; `[[0, 64]]`; `[[100, 128]]`;
+  `[[65536, 65536]]`; `[[1, 1]]` with five levels; seven entries on `32x256x256`; and five
+  entries on `16x64x64`, which the requested five levels allow and the emitted three do
+  not.
+- [ ] Run `python3 scripts/gen-series-fixtures.py`. Compare the result with
+  `git show $FIDFAB_MERGE_BASE:fixtures/codec-series/matrix.json` case by case and record
+  that every earlier case is unchanged (A1).
+- [ ] `fixtures/cross-validation/cases.json`: add `lift-ht-precincts-uint16`: shape
+  `[128, 128]`, axes `y, x`, chunks `[64, 64]`, `uint16`, options
+  `{"precincts": [[16, 16], [32, 32]]}`. The builder lowers its levels to 3, so the case
+  also runs that path through three real stores. Read one chunk it writes, confirm the
+  container version is 1 and `Scod` bit 0 is set, and record it (A14).
+- [ ] End-to-end tests that author the pipeline with the builder option: the zarr-python
+  array of A9 in `test_htj2k_roundtrip.py`; a zarrita round trip in `zarrita.test.ts`; an
+  array round trip through the zarrs pipeline in `htj2k_zarrs.rs`.
+- [ ] Run `cargo test -p ndic-zarr --features zarrs`, `cargo test -p ndic-cli`, the Python
+  and TypeScript matrix tests, `python3 scripts/ci/check-series-equality.py` and
+  `python3 scripts/ci/check-cross-validation.py --only precincts`.
+- **Status:** pending
+
+### Phase 6: Plane CLI and benchmarks (`ndic-cli`, `bench/`)
+
+- [ ] `crates/ndic-cli/src/commands.rs`: `ndic compress --precincts WxH[,WxH...]`, the
+  syntax and help text of `ndic series --precincts`.
 - [ ] `ndic inspect`: print precinct sizes as `WxH`, the form `--precincts` takes, in place
   of the exponent pairs.
 - [ ] `crates/ndic-cli/src/main.rs`, `validate_codec`: call `Htj2kConfig::validate`, so a
   documented `precincts` is checked beyond its JSON shape.
 - [ ] Tests: compress, inspect and expand with `--precincts` in `commands.rs`; the region
-  comparison of A11 in `tests/plans_cli.rs`.
+  comparison of A15 in `tests/plans_cli.rs`.
 - [ ] `bench/rs/ndic-bench-cli/src/workloads/htj2k.rs`: let `encode_lane` and `decode_lane`
   take the `EncodeParams`, and register `htj2k/precinct_encode_1024` and
   `htj2k/precinct_decode_1024` (the 1024 x 1024 synthetic plane, 256 x 256 precincts).
@@ -251,8 +389,12 @@ What planning found (details and file references are in [findings.md](./findings
   `cargo run -p ndic-bench-cli --release -- run --filter htj2k/precinct`.
 - **Status:** pending
 
-### Phase 6: Documentation
+### Phase 7: Documentation
 
+- [ ] `docs/architecture/codec-series.md`: `precincts` in the inputs table and in the
+  nd-lift-ht tail; a paragraph on what the builder checks, that it copies the list
+  unchanged, and that a list too long for a lowered `xy_levels` is refused; the new matrix
+  cases under "Testing".
 - [ ] `docs/architecture/range-access.md`, "Precincts": rewrite for a writer that supports
   them. Measure a maximal and a precinct-partitioned encoding of one generated plane with
   `ndic compress` and `ndic index --target region`. State the plane's formula and the
@@ -260,42 +402,52 @@ What planning found (details and file references are in [findings.md](./findings
   precincts are worth setting and that the default is unchanged.
 - [ ] `docs/architecture/codestream.md`: the `COD` row and the anatomy text mention the
   precinct sizes.
-- [ ] `docs/usage/zarr.md`: an example configuration with `precincts`, how to add the
-  member to a `codec_series` pipeline, and the order and repeat rule in one paragraph.
-- [ ] `docs/usage/cli.md`: `--precincts`. `docs/usage/thumbnails-and-streaming.md`: the
-  `region` row says what makes the plan tight. `docs/usage/python.md` and
-  `docs/usage/typescript.md`: the member on the codec classes.
+- [ ] `docs/usage/zarr.md`: `precincts` in "The `codec_series` builder" with a builder
+  call; an example configuration carrying the member; the order, the repeat rule and the
+  lowered-levels rule in one paragraph.
+- [ ] `docs/usage/python.md`, `docs/usage/typescript.md`, `docs/usage/rust.md`: the builder
+  call with the option, and the member on the codec configuration.
+- [ ] `docs/usage/cli.md`: `ndic series --precincts`, `ndic compress --precincts`, and the
+  option in the `ndic zarr write` spec. `docs/usage/thumbnails-and-streaming.md`: the
+  `region` row says what makes the plan tight.
 - [ ] Follow the page rules in AGENTS.md: fence languages, link forms, no new page.
 - [ ] Run `python3 scripts/ci/check-docs-toc.py`,
   `cd docs && NODE_OPTIONS=--dns-result-order=ipv4first npm run check` and
   `python3 scripts/ci/check-usage-docs.py`.
 - **Status:** pending
 
-### Phase 7: Verification and handoff
+### Phase 8: Verification and handoff
 
 - [ ] Run `scripts/fetch-conformance.sh --with-tools`, then
   `cargo test -p ndic-codestream --test openjph_interop --test corpus_conformance -- --nocapture`.
   Record what passed and what was skipped (A8).
-- [ ] Run every command in A14 and record each result in progress.md.
-- [ ] Run `scripts/bench-ab.sh --filter htj2k/` and record the comparison (A13).
-- [ ] Add the `Htj2kConfig` field to `CHANGELOG.md` under Unreleased, 💥 Breaking Changes,
-  with the migration (`..Default::default()`).
+- [ ] Run every command in A18 and record each result in progress.md.
+- [ ] Run `scripts/bench-ab.sh --filter htj2k/` and record the comparison (A17).
+- [ ] Add the three public API additions to `CHANGELOG.md` under Unreleased,
+  💥 Breaking Changes, each with its migration: the `Htj2kConfig` field and the
+  `SeriesSpec` field (`..Default::default()`, `SeriesSpec::new`), and the `SeriesError`
+  variant (a wildcard arm).
 - [ ] Tick each acceptance criterion with its evidence, as the earlier plans in
   `docs/plans/` do. Leave unticked any that is not met, with the reason.
 - [ ] Propose the commit message: `feat(zarr)!: accept precinct sizes in the htj2k
-  configuration`, with a `BREAKING CHANGE:` footer for the new public field.
+  configuration and the codec_series builder`, with a `BREAKING CHANGE:` footer naming the
+  three additions.
 - **Status:** pending
 
 ## Size and split
 
-This fits one focused session, at the upper end. The core change is small because the
-writer's multi-precinct path exists. Most of the work is carrying one member through three
-ecosystems, the spec and the docs.
+The builder option adds a phase. Most of it is mechanical: one option carried through
+three builders, one CLI flag, six option mappers and a regenerated matrix. The whole is now
+more than one comfortable session. It still belongs in one pull request, because the
+member without the builder option is the awkward API the reviewer turned down.
 
-If it has to be split, cut after Phase 4. Phases 2 to 4 with the gates of Phase 7 are the
-issue's request and stand alone, provided the two sentences in `range-access.md` that say
-writer support is pending are corrected in the same change. Phase 5 and the measured
-guidance of Phase 6 follow as a second change.
+If it has to be split, cut after Phase 5. Phases 2 to 5 with the gates of Phase 8 are the
+issue's request with a first-class builder option, and they stand alone under three
+conditions. `docs/architecture/codec-series.md` and the builder sections of the usage pages
+are updated in the same change. The two sentences in `range-access.md` that say writer
+support is pending are corrected in it. The two benchmarks are registered in it, as
+AGENTS.md requires of the change that adds the code. `ndic compress --precincts`,
+`ndic inspect` and the measured guidance follow as a second change.
 
 ## Risks and Open Questions
 
@@ -308,39 +460,69 @@ guidance of Phase 6 follow as a second change.
    the three codec validators refuse `precincts` together with PCRL or CPRL, list the
    combination under "not currently implemented" in the spec, and leave A3, A7 and A8
    unticked for those two orders with the evidence. That narrows the feature and needs the
-   reviewer's agreement.
+   reviewer's agreement. The builder is unaffected, because it always emits RPCL.
 2. **Removing the refusal changes what the corpus suite decodes.** Any corpus stream that
-   was skipped for this reason must now decode bit-exactly. Phase 7 runs the suite for that
+   was skipped for this reason must now decode bit-exactly. Phase 8 runs the suite for that
    reason.
-3. **A binding that drops the member still round-trips.** Only the shared fixture (A10) and
-   the `Scod` check in A7 catch it. Do not replace either with a round-trip test.
-4. **A new public field on `Htj2kConfig` breaks Rust callers that use a full struct
-   literal.** It cannot be avoided. It goes in the changelog and the commit footer.
-5. **Older readers reject metadata carrying `precincts`.** The Rust and Python parsers of
+3. **A binding that drops the member still round-trips.** The shared fixture (A10), the
+   `Scod` check in A7 and the byte-identical chunks of A14 catch it. Do not replace any of
+   them with a round-trip test.
+4. **The three builders, or a builder and its codec, could disagree on a rule.** The
+   matrix's error cases run through all three builders. Its accepted cases run through the
+   zarrs codec and the schema. Python and TypeScript each have one helper for both the
+   builder and the codec class, and Rust has one function. A rule the matrix does not
+   exercise is unprotected, so every rule in A12 has a matrix case.
+5. **An option mapper that forgets `precincts` drops it silently.** The TypeScript mappers
+   copy known names and ignore the rest. A forgotten mapper fails its matrix cases, and a
+   forgotten `zarrita-io.mts` mapper fails A14's byte comparison, so each is caught, but
+   only if the matrix and the cross-validation case are in place before the mappers are
+   called done.
+6. **The cross-validation case might come out as stored planes.** Its input is uniform
+   noise, which barely compresses. Measured with today's encoder and maximal precincts, the
+   chunk for a 32 x 32 `uint16` noise plane is 1,939 bytes against 2,048 raw, a margin more
+   packets could use up. For a 64 x 64 plane it is 7,003 against 8,192. The case therefore
+   uses 64 x 64 chunks, and Phase 5 checks the result. If the planes are stored after all,
+   enlarge the chunk plane.
+7. **Three public API additions break some Rust callers.** A full struct literal of
+   `Htj2kConfig` or `SeriesSpec`, and an exhaustive match on `SeriesError`. They cannot be
+   avoided. They go in the changelog and the commit footer.
+8. **Older readers reject metadata carrying `precincts`.** The Rust and Python parsers of
    nd-image-codecs 0.3 and earlier refuse unknown members, as the spec requires. (The
    TypeScript class of those versions ignores them.) All three can decode the chunks
    themselves, except under PCRL or CPRL, which those readers refuse with explicit
    precincts. The spec and the usage page say so, and say that removing the member from
    `zarr.json` is a metadata-only edit.
-6. **Very small precincts cost bytes.** Each packet costs at least one header byte and one
+9. **Very small precincts cost bytes.** Each packet costs at least one header byte and one
    `PLT` byte, and a precinct smaller than the code-block shrinks the code-block. The
    documentation says so. The plan does not add a lower bound beyond T.800's.
-7. **pyo3 does not extract a Rust tuple from a Python list.** Use `[u32; 2]` in the native
-   signature.
-8. **The fixture plane might come out stored.** If the codestream is not smaller than the
-   raw plane, the fixture pins nothing about precincts. The fixture test asserts container
-   version 1.
+10. **pyo3 does not extract a Rust tuple from a Python list.** Use `[u32; 2]` in the native
+    signature.
+11. **The fixture plane might come out stored.** If the codestream is not smaller than the
+    raw plane, the fixture pins nothing about precincts. The fixture test asserts container
+    version 1.
 
 ### Open questions for the reviewer
+
+The plan-gate feedback is adopted in full. None of these questions reopens it.
 
 1. Pair order. The plan uses `[width, height]`, as OpenJPH, OpenJPEG, `COD` and this
    project's `--block` and `--rect` do. Zarr shapes are `(y, x)`, so `[height, width]` is
    defensible. Recommendation: keep `[width, height]` and state it in every place the
    member is documented.
-2. Extra entries. The plan refuses a list longer than `xy_levels + 1`. OpenJPH ignores the
-   extras. Recommendation: refuse.
-3. Whether the next release should make a precinct partition the default for large planes.
-   The plan does not, and the measurements of Phase 6 are what such a decision would need.
+2. Extra entries in the codec member. The plan refuses a list longer than `xy_levels + 1`.
+   OpenJPH ignores the extras. Recommendation: refuse.
+3. A list too long for a lowered `xy_levels`, which only the builder can produce. With the
+   default five levels, a six-entry list is valid for a 256 x 256 chunk plane and too long
+   for a 64 x 64 one, where the builder emits three levels. The plan refuses it and says
+   why in the message. Two alternatives adapt the list instead. Dropping entries from the
+   front keeps each remaining resolution at the size it was given relative to full
+   resolution. Dropping them from the back keeps entry `i` on resolution `i`. They give
+   different partitions and neither is obviously what a caller meant, which is the argument
+   for refusing. Refusing can also be relaxed later without breaking anyone, and an
+   adapting rule cannot be withdrawn. Recommendation: refuse. A list of one entry, the
+   issue's measured case, is never too long.
+4. Whether the next release should make a precinct partition the default for large planes.
+   The plan does not, and the measurements of Phase 7 are what such a decision would need.
 
 ## Decisions Made
 
@@ -350,11 +532,15 @@ guidance of Phase 6 follow as a second change.
 | Empty lists and lists longer than `xy_levels + 1` are refused | An empty list would be a second spelling of "absent". Extra entries usually mean a list written finest first |
 | The member is omitted from metadata when unset | Existing metadata, the builder output and every committed fixture stay byte-identical |
 | The default stays maximal | The issue does not ask for a change, and a change would move every encoded byte |
-| One Rust function validates sizes and yields `COD` exponents | The writer and the codec configuration cannot then disagree |
+| The `codec_series` builder takes `precincts` as a named option in all three implementations and in `ndic series` | The reviewer's decision at the plan gate. The builder is the entry point users are sent to, and editing its output by hand is awkward |
+| The builder copies the list unchanged and checks it against the levels it emits | Its output is then always a configuration the codec accepts, and what the user passed is what `zarr.json` holds |
+| The builder refuses a list too long for a lowered `xy_levels` | Either way of shortening it guesses at the caller's intent. See open question 3 |
+| nd-delta and nd-zfp ignore the builder option | Every family-specific option already behaves this way, `xy_levels` included |
+| One Rust function in `ndic-core` validates sizes and yields `COD` exponents | The writer, the codec configuration and the builder cannot then disagree, and the builder needs no codec crate for it |
+| One helper per language serves the codec class and the builder in Python and TypeScript | The rules are stated once per language, not twice |
 | The writer reads exponents through `Cod::precinct_exp` | The reader uses the same call |
 | The reader's PCRL/CPRL refusal is removed, subject to A7 and A8 | Otherwise the spec needs a cross-member rule that exists only because of this implementation |
-| No builder option | Not asked for, and three implementations plus a fixture matrix |
-| A second committed fixture | The only check that a binding passes the member to the encoder |
+| A second committed fixture, and a cross-validation case built with the option | The fixture shows each binding passes the member to the encoder. The case shows the option reaches stored chunks in three real stores |
 
 ## Errors Encountered
 
