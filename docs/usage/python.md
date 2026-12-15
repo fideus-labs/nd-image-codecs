@@ -67,6 +67,36 @@ Override which axes get decorrelated with `decorrelate=` (an exact dimension
 index list) or adjust the defaults with `add_decorrelate=` /
 `remove_decorrelate=`; see [Zarr & OME-Zarr](./zarr.md) for the rules.
 
+For a store that a client reads by region, `precincts=` sets the precinct
+sizes of the `htj2k` plane codec: `[width, height]` pairs in samples, coarsest
+resolution first, the last one repeated for every finer resolution. Lists and
+tuples are both accepted, and the pipeline carries lists:
+
+```python
+region = codec_series(
+    axes=list("zyx"),
+    chunk_shape=[8, 512, 512],
+    dtype="uint16",
+    family="nd-lift-ht",
+    precincts=[(128, 128), (256, 256)],
+)
+assert region[-1]["configuration"]["precincts"] == [[128, 128], [256, 256]]
+
+# A list the codec would refuse is refused when the series is built.
+try:
+    codec_series(list("zyx"), [8, 512, 512], "uint16", "nd-lift-ht", precincts=[[100, 128]])
+except ValueError as refusal:
+    assert str(refusal) == (
+        "precincts[0] = [100, 128]: each side must be a power of two from 1 to 32768"
+    )
+else:
+    raise AssertionError("an invalid precinct size must be refused")
+```
+
+Unset, the default, the pipeline has no `precincts` member and nothing about
+the encoding changes. [Zarr & OME-Zarr](./zarr.md#precincts-for-stores-read-by-region)
+has the rules and when to set it.
+
 ## Codec classes and entry points
 
 The three codecs register through `zarr.codecs` entry points (`nd_lift`,
@@ -89,6 +119,14 @@ assert Htj2k(xy_levels=5, reversible=True).to_dict() == {
 assert NdZfp(mode="fixed_rate", rate=8.0).to_dict() == {
     "name": "zfp",
     "configuration": {"mode": "fixed_rate", "rate": 8.0},
+}
+# `precincts` is a member of the htj2k configuration, present only when set.
+assert Htj2k(xy_levels=5, precincts=[[256, 256]]).to_dict()["configuration"] == {
+    "xy_levels": 5,
+    "reversible": True,
+    "progression": "RPCL",
+    "index": True,
+    "precincts": [[256, 256]],
 }
 ```
 

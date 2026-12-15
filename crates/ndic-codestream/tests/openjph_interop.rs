@@ -13,7 +13,36 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ndic_codestream::{Codestream, encode_image};
-use ndic_core::{CoeffPlane, EncodeParams, SampleType};
+use ndic_core::{CoeffPlane, EncodeParams, ProgressionOrder, SampleType, precinct_exponents};
+
+/// Each progression order with the name `ojph_compress -prog_order` takes.
+const PROGRESSIONS: [(ProgressionOrder, &str); 5] = [
+    (ProgressionOrder::Lrcp, "LRCP"),
+    (ProgressionOrder::Rlcp, "RLCP"),
+    (ProgressionOrder::Rpcl, "RPCL"),
+    (ProgressionOrder::Pcrl, "PCRL"),
+    (ProgressionOrder::Cprl, "CPRL"),
+];
+
+/// `(width, height, levels, sizes)`.
+type PrecinctCase = (usize, usize, u8, &'static [(u16, u16)]);
+
+/// Precinct lists shared by both directions: sizes coarsest resolution first with the last
+/// entry repeated, which is this project's convention and `ojph_compress -precincts`'s alike.
+const PRECINCT_CASES: [PrecinctCase; 6] = [
+    // One entry for every resolution, on a plane that is no multiple of it.
+    (100, 70, 3, &[(32, 32)]),
+    // A full per-resolution list.
+    (128, 128, 2, &[(16, 16), (32, 32), (64, 64)]),
+    // A short list whose last entry repeats.
+    (65, 33, 3, &[(4, 4), (8, 8)]),
+    // Non-square.
+    (96, 80, 2, &[(16, 64), (64, 16)]),
+    // Larger than the code-block.
+    (300, 200, 2, &[(128, 128)]),
+    // Size 1 at resolution 0.
+    (6, 5, 1, &[(1, 1), (2, 2)]),
+];
 
 fn tools_dir() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -73,6 +102,70 @@ fn read_pgm(path: &Path) -> (usize, usize, Vec<i32>) {
         body.iter().map(|&b| i32::from(b)).collect()
     };
     (w, h, samples)
+}
+
+/// Writes a binary PPM (8-bit) from three equally-sized component planes.
+fn write_ppm(path: &Path, w: usize, h: usize, comps: &[Vec<i32>]) {
+    assert_eq!(comps.len(), 3);
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    for i in 0..w * h {
+        for comp in comps {
+            out.push(u8::try_from(comp[i]).unwrap());
+        }
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+/// Reads a binary 8-bit PPM into three component planes.
+fn read_ppm(path: &Path) -> (usize, usize, Vec<Vec<i32>>) {
+    let data = std::fs::read(path).unwrap();
+    // "P6 w h maxval", then one whitespace byte, then interleaved samples.
+    let mut fields = Vec::new();
+    let mut pos = 0usize;
+    while fields.len() < 4 {
+        while data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let start = pos;
+        while !data[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        fields.push(String::from_utf8_lossy(&data[start..pos]).to_string());
+    }
+    pos += 1;
+    assert_eq!((fields[0].as_str(), fields[3].as_str()), ("P6", "255"));
+    let w: usize = fields[1].parse().unwrap();
+    let h: usize = fields[2].parse().unwrap();
+    let body = &data[pos..];
+    assert_eq!(body.len(), 3 * w * h, "PPM body length");
+    let comps = (0..3)
+        .map(|c| {
+            body.iter()
+                .skip(c)
+                .step_by(3)
+                .map(|&b| i32::from(b))
+                .collect()
+        })
+        .collect();
+    (w, h, comps)
+}
+
+/// The `ojph_compress -precincts` argument for a list of sizes.
+fn ojph_precincts(sizes: &[(u16, u16)]) -> String {
+    sizes
+        .iter()
+        .map(|(w, h)| format!("{{{w},{h}}}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// The `COD` exponents this project's rules give a list of sizes.
+fn expected_exponents(sizes: &[(u16, u16)], levels: u8) -> Vec<(u8, u8)> {
+    let sizes: Vec<[u32; 2]> = sizes
+        .iter()
+        .map(|&(w, h)| [u32::from(w), u32::from(h)])
+        .collect();
+    precinct_exponents(&sizes, levels).unwrap()
 }
 
 fn synthetic(w: usize, h: usize, seed: u64, maxval: i64) -> Vec<i32> {
@@ -193,4 +286,139 @@ fn we_decode_ojph_compress_streams() {
         assert_eq!(dec.comps[0], samples, "{w}x{h} L{levels} {bits}-bit");
     }
     eprintln!("ojph_compress streams decoded bit-exactly");
+}
+
+#[test]
+fn ojph_expand_decodes_our_precinct_streams() {
+    let expand = tools_dir().join("ojph_expand/ojph_expand");
+    if !expand.exists() {
+        eprintln!("skipping: {} not built", expand.display());
+        return;
+    }
+    let tmp = tmp_dir();
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let mut decoded_streams = 0;
+    for (case, &(w, h, levels, precincts)) in PRECINCT_CASES.iter().enumerate() {
+        for (progression, name) in PROGRESSIONS {
+            // One component, then three: with three, PCRL and CPRL differ and the position
+            // loop has to interleave components the way the standard says.
+            for ncomps in [1usize, 3] {
+                let comps: Vec<Vec<i32>> = (0..ncomps as u64)
+                    .map(|c| synthetic(w, h, 300 + c + w as u64, 255))
+                    .collect();
+                let planes: Vec<CoeffPlane> = comps
+                    .iter()
+                    .map(|c| CoeffPlane::new(c, w, h).unwrap())
+                    .collect();
+                let params = EncodeParams {
+                    xy_levels: levels,
+                    precincts: precincts.to_vec(),
+                    progression,
+                    ..EncodeParams::default()
+                };
+                let stream = encode_image(&planes, SampleType::U8, &params).expect("encode");
+                assert_eq!(Codestream::parse(&stream).unwrap().cod.scod & 1, 1);
+
+                let what = format!("case {case} {w}x{h} L{levels} {precincts:?} {name} x{ncomps}");
+                let ext = if ncomps == 1 { "pgm" } else { "ppm" };
+                let j2c = tmp.join(format!("ours_prec_{case}_{name}_{ncomps}.j2c"));
+                let image = tmp.join(format!("ours_prec_{case}_{name}_{ncomps}.{ext}"));
+                std::fs::write(&j2c, &stream).unwrap();
+                let out = Command::new(&expand)
+                    .args(["-i", j2c.to_str().unwrap(), "-o", image.to_str().unwrap()])
+                    .output()
+                    .expect("run ojph_expand");
+                assert!(
+                    out.status.success(),
+                    "ojph_expand failed for {what}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                let (dw, dh, decoded) = if ncomps == 1 {
+                    let (dw, dh, plane) = read_pgm(&image);
+                    (dw, dh, vec![plane])
+                } else {
+                    read_ppm(&image)
+                };
+                assert_eq!((dw, dh), (w, h), "{what}");
+                assert_eq!(decoded, comps, "{what}");
+                decoded_streams += 1;
+            }
+        }
+    }
+    eprintln!("ojph_expand decoded {decoded_streams} precinct-partitioned streams of ours");
+}
+
+#[test]
+fn we_decode_ojph_compress_precinct_streams() {
+    let compress = tools_dir().join("ojph_compress/ojph_compress");
+    if !compress.exists() {
+        eprintln!("skipping: {} not built", compress.display());
+        return;
+    }
+    let tmp = tmp_dir();
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let mut decoded_streams = 0;
+    for (case, &(w, h, levels, precincts)) in PRECINCT_CASES.iter().enumerate() {
+        for (_, name) in PROGRESSIONS {
+            for ncomps in [1usize, 3] {
+                let comps: Vec<Vec<i32>> = (0..ncomps as u64)
+                    .map(|c| synthetic(w, h, 500 + c + h as u64, 255))
+                    .collect();
+                let what = format!("case {case} {w}x{h} L{levels} {precincts:?} {name} x{ncomps}");
+                let ext = if ncomps == 1 { "pgm" } else { "ppm" };
+                let image = tmp.join(format!("theirs_prec_{case}_{name}_{ncomps}.{ext}"));
+                let j2c = tmp.join(format!("theirs_prec_{case}_{name}_{ncomps}.j2c"));
+                if ncomps == 1 {
+                    write_pgm(&image, w, h, 255, &comps[0]);
+                } else {
+                    write_ppm(&image, w, h, &comps);
+                }
+                let out = Command::new(&compress)
+                    .args([
+                        "-i",
+                        image.to_str().unwrap(),
+                        "-o",
+                        j2c.to_str().unwrap(),
+                        "-reversible",
+                        "true",
+                        "-num_decomps",
+                        &levels.to_string(),
+                        "-prog_order",
+                        name,
+                        "-precincts",
+                        &ojph_precincts(precincts),
+                        // Plain components: the colour transform has its own tests.
+                        "-colour_trans",
+                        "false",
+                    ])
+                    .output()
+                    .expect("run ojph_compress");
+                assert!(
+                    out.status.success(),
+                    "ojph_compress failed for {what}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+
+                let stream = std::fs::read(&j2c).unwrap();
+                let cs = Codestream::parse(&stream).expect("parse ojph stream");
+                // OpenJPH read the list the way this project does: same exponents in `COD`.
+                assert_eq!(cs.cod.scod & 1, 1, "{what}");
+                assert_eq!(
+                    cs.cod.precincts,
+                    expected_exponents(precincts, levels),
+                    "{what}"
+                );
+                assert_eq!(cs.siz.comps.len(), ncomps, "{what}");
+                let dec = cs
+                    .decode()
+                    .unwrap_or_else(|e| panic!("decode ojph stream, {what}: {e}"));
+                assert_eq!((dec.width, dec.height), (w, h), "{what}");
+                assert_eq!(dec.comps, comps, "{what}");
+                decoded_streams += 1;
+            }
+        }
+    }
+    eprintln!("decoded {decoded_streams} precinct-partitioned ojph_compress streams bit-exactly");
 }

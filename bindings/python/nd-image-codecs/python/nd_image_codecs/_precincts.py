@@ -1,0 +1,100 @@
+"""The rules for a ``precincts`` list, stated once for Python.
+
+:class:`nd_image_codecs.zarr_codec.Htj2kCodec`, :class:`nd_image_codecs.Htj2k`
+and :func:`nd_image_codecs.codec_series` all call :func:`check_precincts`, so
+the codec and the builder cannot disagree about what a valid list is. The
+rules, and the wording of each refusal, are those of the Rust
+``ndic_core::precinct_exponents``, which is what the native encoder applies
+again at encode time; ``spec/codecs/htj2k/README.md`` is their specification.
+
+This module imports neither ``zarr`` nor the native extension: the builder is
+pure metadata and must stay importable without either.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+#: The largest precinct side, in samples: ``PPx`` and ``PPy`` are four-bit exponents.
+MAX_PRECINCT_SIDE = 1 << 15
+
+
+def _is_int(value: Any) -> bool:
+    # `bool` is an `int` in Python, and `True` is not a precinct side.
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def check_precincts(
+    precincts: Any,
+    xy_levels: int,
+    *,
+    lowered: tuple[int, int, int] | None = None,
+) -> list[list[int]]:
+    """Check a ``precincts`` list against ``xy_levels`` and return it as lists.
+
+    ``precincts`` is a non-empty list (or tuple) of ``[width, height]`` pairs
+    in samples, one per resolution, coarsest first; a list shorter than
+    ``xy_levels + 1`` repeats its last entry for every finer resolution. The
+    result holds the same pairs, unchanged and not expanded, as two-element
+    lists, which is the form the codec metadata carries.
+
+    ``lowered`` is ``(requested_xy_levels, height, width)`` when a builder
+    lowered ``xy_levels`` for a small chunk plane. It only changes the message
+    for a list that is too long, so that it says why fewer entries apply.
+
+    Raises
+    ------
+    ValueError
+        For a value that is not a list of pairs of integers, an empty list,
+        more than ``xy_levels + 1`` entries, a side that is not a power of two
+        from 1 to 32768, or a side of 1 that applies above resolution 0,
+        directly or through the repeat rule.
+    """
+    if not isinstance(precincts, (list, tuple)):
+        raise ValueError(f"precincts must be a list of [width, height] pairs, got {precincts!r}")
+    if not precincts:
+        raise ValueError("precincts must not be empty; leave it unset for maximal precincts")
+    pairs: list[list[int]] = []
+    for i, entry in enumerate(precincts):
+        if (
+            not isinstance(entry, (list, tuple))
+            or len(entry) != 2
+            or not all(_is_int(side) for side in entry)
+        ):
+            raise ValueError(
+                f"precincts[{i}] = {entry!r}: each entry must be a [width, height] pair of integers"
+            )
+        pairs.append([int(entry[0]), int(entry[1])])
+
+    resolutions = xy_levels + 1
+    if len(pairs) > resolutions:
+        if lowered is not None:
+            requested, height, width = lowered
+            raise ValueError(
+                f"precincts has {len(pairs)} entries, but the builder lowers xy_levels from "
+                f"{requested} to {xy_levels} for the {height} x {width} (y, x) chunk plane, and "
+                f"a list for xy_levels = {xy_levels} has at most {resolutions}; shorten it, or "
+                "give a single entry to use one size at every resolution"
+            )
+        raise ValueError(
+            f"precincts has {len(pairs)} entries, but xy_levels = {xy_levels} gives "
+            f"{resolutions} resolution{'' if resolutions == 1 else 's'}; give at most one "
+            "[width, height] per resolution, coarsest first"
+        )
+    for r in range(resolutions):
+        i = min(r, len(pairs) - 1)
+        width, height = pairs[i]
+        for side in (width, height):
+            # A power of two has one bit set.
+            if not (1 <= side <= MAX_PRECINCT_SIDE and side & (side - 1) == 0):
+                raise ValueError(
+                    f"precincts[{i}] = [{width}, {height}]: each side must be a power of two "
+                    f"from 1 to {MAX_PRECINCT_SIDE}"
+                )
+        if r > 0 and 1 in (width, height):
+            repeated = "" if i == r else " (the last entry repeats for every finer resolution)"
+            raise ValueError(
+                f"precincts[{i}] = [{width}, {height}] applies to resolution {r}{repeated}: a "
+                "side of 1 is allowed only at resolution 0"
+            )
+    return pairs

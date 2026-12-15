@@ -39,8 +39,12 @@ fn sample_type(dtype: &str) -> PyResult<SampleType> {
 
 /// Encodes a chunk (native-endian elements, C order, trailing dims `(y, x)`)
 /// into the `htj2k` container `[header | plane index | codestreams…]`.
+///
+/// `precincts` is the codec's member of that name: `[width, height]` pairs,
+/// coarsest resolution first, the last one repeated. `None` is maximal
+/// precincts.
 #[pyfunction]
-#[pyo3(signature = (chunk, shape, dtype, *, xy_levels=5, reversible=true, progression="RPCL", index=true))]
+#[pyo3(signature = (chunk, shape, dtype, *, xy_levels=5, reversible=true, progression="RPCL", index=true, precincts=None))]
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 // `Vec<usize>`: pyo3 extracts owned collections from Python lists.
 #[allow(clippy::needless_pass_by_value)]
@@ -53,12 +57,16 @@ fn htj2k_encode<'py>(
     reversible: bool,
     progression: &str,
     index: bool,
+    // `[u32; 2]`, not a tuple: pyo3 extracts an array from any sequence of two, so the
+    // lists a JSON configuration holds and the tuples the codec class stores both arrive.
+    precincts: Option<Vec<[u32; 2]>>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let config = Htj2kConfig {
         xy_levels,
         reversible,
         progression: progression.to_owned(),
         index,
+        precincts,
     };
     let sample_type = sample_type(dtype)?;
     // Release the GIL for the CPU-bound encode: the zarr codec calls this

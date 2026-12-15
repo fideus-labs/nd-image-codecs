@@ -104,21 +104,31 @@ fn dwt97_fwd(_config: &BenchConfig) -> BenchOutput {
     raw_ns.into()
 }
 
-/// Times `iters` encodes of one plane. Byte counts are compression-direction.
+/// Times `iters` encodes of one plane with the default parameters.
 fn encode_lane(
+    config: &BenchConfig,
+    samples: &[i32],
+    size: (usize, usize),
+    dtype: SampleType,
+) -> BenchOutput {
+    encode_lane_with(config, samples, size, dtype, &EncodeParams::default())
+}
+
+/// Times `iters` encodes of one plane. Byte counts are compression-direction.
+fn encode_lane_with(
     config: &BenchConfig,
     samples: &[i32],
     (w, h): (usize, usize),
     dtype: SampleType,
+    params: &EncodeParams,
 ) -> BenchOutput {
     if config.irreversible {
         return BenchOutput::default(); // 9/7 encode is not implemented yet
     }
     let plane = CoeffPlane::new(samples, w, h).expect("plane");
-    let params = EncodeParams::default();
     let mut out = Vec::new();
     let raw_ns = time_samples(10, || {
-        out = ndic_codestream::encode_image(&[plane], dtype, &params).expect("encode");
+        out = ndic_codestream::encode_image(&[plane], dtype, params).expect("encode");
     });
     BenchOutput {
         raw_ns,
@@ -127,19 +137,29 @@ fn encode_lane(
     }
 }
 
-/// Times `iters` decodes of one plane's codestream.
+/// Times `iters` decodes of one plane's codestream, encoded with the default parameters.
 fn decode_lane(
+    config: &BenchConfig,
+    samples: &[i32],
+    size: (usize, usize),
+    dtype: SampleType,
+) -> BenchOutput {
+    decode_lane_with(config, samples, size, dtype, &EncodeParams::default())
+}
+
+/// Times `iters` decodes of one plane's codestream, encoded with `params`.
+fn decode_lane_with(
     config: &BenchConfig,
     samples: &[i32],
     (w, h): (usize, usize),
     dtype: SampleType,
+    params: &EncodeParams,
 ) -> BenchOutput {
     if config.irreversible {
         return BenchOutput::default();
     }
     let plane = CoeffPlane::new(samples, w, h).expect("plane");
-    let stream =
-        ndic_codestream::encode_image(&[plane], dtype, &EncodeParams::default()).expect("encode");
+    let stream = ndic_codestream::encode_image(&[plane], dtype, params).expect("encode");
     let raw_ns = time_samples(10, || {
         let cs = ndic_codestream::Codestream::parse(&stream).expect("parse");
         let dec = cs.decode().expect("decode");
@@ -172,6 +192,40 @@ fn ht_decode(config: &BenchConfig) -> BenchOutput {
         &synthetic_plane(1024, 1024),
         (1024, 1024),
         SampleType::U16,
+    )
+}
+
+// The camera-style plane again, partitioned into 256 x 256 precincts at every resolution:
+// what a store written for region reads pays over `plane_encode_1024` and
+// `plane_decode_1024`, which code the same samples with maximal precincts. Sixteen
+// precincts at full resolution, four at the next, then one each: 24 packets against 6.
+// The code-blocks are the same ones, since a 256 x 256 precinct holds whole 64 x 64 blocks,
+// so what these two measure is the packet bookkeeping.
+
+fn precinct_params() -> EncodeParams {
+    EncodeParams {
+        precincts: vec![(256, 256)],
+        ..EncodeParams::default()
+    }
+}
+
+fn ht_encode_precincts(config: &BenchConfig) -> BenchOutput {
+    encode_lane_with(
+        config,
+        &synthetic_plane(1024, 1024),
+        (1024, 1024),
+        SampleType::U16,
+        &precinct_params(),
+    )
+}
+
+fn ht_decode_precincts(config: &BenchConfig) -> BenchOutput {
+    decode_lane_with(
+        config,
+        &synthetic_plane(1024, 1024),
+        (1024, 1024),
+        SampleType::U16,
+        &precinct_params(),
     )
 }
 
@@ -234,6 +288,8 @@ inventory::submit! { BenchEntry::new("transform", "dwt53_fwd_2048", dwt53_fwd) }
 inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_2048", dwt97_fwd) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_encode_1024", ht_encode) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_decode_1024", ht_decode) }
+inventory::submit! { BenchEntry::new("htj2k", "precinct_encode_1024", ht_encode_precincts) }
+inventory::submit! { BenchEntry::new("htj2k", "precinct_decode_1024", ht_decode_precincts) }
 inventory::submit! { BenchEntry::new("htj2k", "labels_encode_1024", ht_encode_labels) }
 inventory::submit! { BenchEntry::new("htj2k", "labels_decode_1024", ht_decode_labels) }
 inventory::submit! { BenchEntry::new("htj2k", "mask_encode_1024", ht_encode_mask) }

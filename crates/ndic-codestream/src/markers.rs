@@ -571,6 +571,35 @@ mod tests {
     }
 
     #[test]
+    fn cod_with_explicit_precincts_roundtrips() {
+        let cod = Cod {
+            scod: 1,
+            progression: 3,
+            layers: 1,
+            mct: 0,
+            decomps: 2,
+            cb_width_exp: 4,
+            cb_height_exp: 4,
+            cb_style: 0x40,
+            wavelet: 1,
+            // Resolution 0 first, `(PPx, PPy)`.
+            precincts: alloc::vec![(0, 3), (7, 8), (15, 1)],
+        };
+        let b = cod.to_bytes();
+        assert_eq!(b[0] & 1, 1, "Scod bit 0 announces the list");
+        // One byte per resolution after the ten fixed ones: PPx in the low nibble, PPy in the
+        // high (T.800 Table A.21).
+        assert_eq!(b[10..], [0x30, 0x87, 0x1F]);
+        assert_eq!(Cod::parse(&b, 0).unwrap(), cod);
+        assert_eq!(cod.precinct_exp(0), (0, 3));
+        assert_eq!(cod.precinct_exp(2), (15, 1));
+
+        // Without the bit the list is not written, whatever the struct holds.
+        let maximal = Cod { scod: 0, ..cod };
+        assert_eq!(maximal.to_bytes().len(), 10);
+    }
+
+    #[test]
     fn cap_matches_ojph() {
         // 8-bit reversible, MAGB 7 -> Ccap15 = 0 (verified dump).
         assert_eq!(Cap::new(false, 7).ccap15, 0);

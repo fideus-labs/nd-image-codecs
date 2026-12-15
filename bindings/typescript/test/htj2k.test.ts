@@ -31,6 +31,144 @@ describe("Htj2k configuration", () => {
     );
   });
 
+  it("writes precincts to the metadata only when they are set", () => {
+    // Unset: the four members metadata has always carried.
+    const plain = { xy_levels: 5, reversible: true, progression: "RPCL", index: true };
+    expect(Htj2k.fromConfig({ name: "htj2k", configuration: plain }).toDict()).toEqual({
+      name: "htj2k",
+      configuration: plain,
+    });
+    expect(
+      Object.keys(Htj2k.fromConfig({ name: "htj2k" }).toDict().configuration),
+    ).toEqual(["xy_levels", "reversible", "progression", "index"]);
+
+    // Set: written as given, not expanded to one entry per resolution, after the
+    // four other members, which is the order the Rust codec serializes.
+    for (const precincts of [
+      [[256, 256]],
+      [
+        [32, 64],
+        [128, 128],
+        [256, 512],
+      ],
+    ] as [number, number][][]) {
+      const codec = Htj2k.fromConfig({ name: "htj2k", configuration: { precincts } });
+      expect(codec.toDict()).toEqual({
+        name: "htj2k",
+        configuration: { ...plain, precincts },
+      });
+      expect(JSON.stringify(codec.toDict().configuration)).toBe(
+        JSON.stringify({ ...plain, precincts }),
+      );
+      // A round trip through its own metadata is the same codec.
+      expect(Htj2k.fromConfig(codec.toDict()).toDict()).toEqual(codec.toDict());
+    }
+
+    // Edge cases the rules allow: a side of 1 when resolution 0 is the only resolution,
+    // and at resolution 0 of several; the largest side; a full list.
+    for (const configuration of [
+      { xy_levels: 0, precincts: [[1, 1]] },
+      {
+        xy_levels: 1,
+        precincts: [
+          [1, 2],
+          [2, 2],
+        ],
+      },
+      {
+        precincts: [
+          [1, 1],
+          [2, 2],
+          [4, 4],
+          [8, 8],
+          [16, 16],
+          [32768, 32768],
+        ],
+      },
+    ] as { xy_levels?: number; precincts: [number, number][] }[]) {
+      expect(
+        Htj2k.fromConfig({ name: "htj2k", configuration }).toDict().configuration.precincts,
+      ).toEqual(configuration.precincts);
+    }
+  });
+
+  it("refuses invalid precincts when the codec is created", () => {
+    // [configuration, text the refusal must contain]: the rules of
+    // spec/codecs/htj2k/README.md, worded as the Rust core words them.
+    const bad: [Record<string, unknown>, string][] = [
+      [{ precincts: [] }, "precincts must not be empty"],
+      [{ precincts: [[0, 64]] }, "precincts[0] = [0, 64]: each side must be a power of two"],
+      [
+        {
+          precincts: [
+            [64, 64],
+            [64, 100],
+          ],
+        },
+        "precincts[1] = [64, 100]: each side",
+      ],
+      [{ precincts: [[65536, 65536]] }, "precincts[0] = [65536, 65536]: each side"],
+      [{ precincts: [[-64, 64]] }, "precincts[0] = [-64, 64]: each side"],
+      // Far past 32 bits, where a bitwise power-of-two test alone would wrap.
+      [{ precincts: [[2 ** 40, 64]] }, "each side must be a power of two"],
+      // A side of 1 above resolution 0, directly and through the repeat rule.
+      [
+        {
+          precincts: [
+            [64, 64],
+            [1, 64],
+          ],
+        },
+        "precincts[1] = [1, 64] applies to resolution 1: a side of 1",
+      ],
+      [
+        { precincts: [[1, 1]] },
+        "precincts[0] = [1, 1] applies to resolution 1 (the last entry repeats",
+      ],
+      // More entries than resolutions.
+      [
+        {
+          xy_levels: 1,
+          precincts: [
+            [8, 8],
+            [16, 16],
+            [32, 32],
+          ],
+        },
+        "precincts has 3 entries, but xy_levels = 1 gives 2 resolutions",
+      ],
+      [
+        {
+          xy_levels: 0,
+          precincts: [
+            [8, 8],
+            [8, 8],
+          ],
+        },
+        "gives 1 resolution;",
+      ],
+      // The type does not hold at run time, where metadata is parsed JSON.
+      [{ precincts: [256, 256] }, "precincts[0] = 256: each entry must be a [width, height] pair"],
+      [{ precincts: [[256]] }, "precincts[0] = [256]: each entry must be"],
+      [{ precincts: [[256, 256, 256]] }, "precincts[0] = [256,256,256]: each entry must be"],
+      [{ precincts: [[256.5, 256]] }, "precincts[0] = [256.5,256]: each entry must be"],
+      [{ precincts: [["256", "256"]] }, "each entry must be"],
+      [{ precincts: "256x256" }, "precincts must be a list of [width, height] pairs"],
+      // `null` is not a second spelling of "unset".
+      [{ precincts: null }, "precincts must be a list of [width, height] pairs, got null"],
+    ];
+    for (const [configuration, reason] of bad) {
+      let message = "";
+      try {
+        Htj2k.fromConfig({ name: "htj2k", configuration } as never);
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message, JSON.stringify(configuration)).toContain(reason);
+      expect(message.startsWith("htj2k: precincts"), message).toBe(true);
+    }
+  });
+
   it("demands chunk meta before coding", async () => {
     await expect(Htj2k.fromConfig({ name: "htj2k" }).encode(new Uint8Array(4))).rejects.toThrow(
       /shape and dtype/,
@@ -94,6 +232,103 @@ describe.skipIf(!wasmBuilt)("Htj2k WASM core", () => {
     );
     expect(await codec.encode(bytes)).toEqual(new Uint8Array(committed));
     expect(await codec.decode(new Uint8Array(committed))).toEqual(bytes);
+  });
+
+  it("encodes the committed precinct micro-fixture byte-for-byte", async () => {
+    // `fixtures/codestreams/tiny-chunk-32x32-precincts.ndht`, which the Rust and
+    // Python tests pin too. A binding that dropped `precincts` on its way to
+    // the core would still round-trip its own chunks, so this is what shows the
+    // member reaches the encoder.
+    const shape = [32, 32];
+    const samples = Uint16Array.from({ length: 32 * 32 }, (_, i) => (i * 7) % 4096);
+    const bytes = new Uint8Array(samples.buffer.slice(0));
+    const committed = new Uint8Array(
+      readFileSync(
+        fileURLToPath(
+          new URL(
+            "../../../fixtures/codestreams/tiny-chunk-32x32-precincts.ndht",
+            import.meta.url,
+          ),
+        ),
+      ),
+    );
+    expect(committed[4]).toBe(1); // version 1: the plane is a codestream, not stored
+    const codec = Htj2k.fromConfig(
+      {
+        name: "htj2k",
+        configuration: {
+          xy_levels: 2,
+          precincts: [
+            [8, 8],
+            [16, 16],
+          ],
+        },
+      },
+      { shape, dtype: "uint16" },
+    );
+    expect(await codec.encode(bytes)).toEqual(committed);
+    expect(await codec.decode(committed)).toEqual(bytes);
+
+    // Without the member the chunk is a different one.
+    const plain = Htj2k.fromConfig(
+      { name: "htj2k", configuration: { xy_levels: 2 } },
+      { shape, dtype: "uint16" },
+    );
+    expect(await plain.encode(bytes)).not.toEqual(committed);
+  });
+
+  it("round-trips chunks with explicit precincts", async () => {
+    const shape = [3, 70, 100];
+    const n = shape.reduce((a, b) => a * b, 1);
+    const samples = Uint16Array.from({ length: n }, (_, i) => (i * 7) % 4096);
+    const bytes = new Uint8Array(samples.buffer.slice(0));
+    const sizes: [number, number][][] = [
+      [[32, 32]],
+      [
+        [16, 64],
+        [64, 16],
+      ],
+      [
+        [4, 4],
+        [8, 8],
+        [16, 16],
+        [32, 32],
+      ],
+    ];
+    let plainLength = 0;
+    for (const progression of ["LRCP", "RLCP", "RPCL", "PCRL", "CPRL"]) {
+      const plain = await Htj2k.fromConfig(
+        { name: "htj2k", configuration: { xy_levels: 3, progression } },
+        { shape, dtype: "uint16" },
+      ).encode(bytes);
+      plainLength = plain.length;
+      for (const precincts of sizes) {
+        const codec = Htj2k.fromConfig(
+          { name: "htj2k", configuration: { xy_levels: 3, progression, precincts } },
+          { shape, dtype: "uint16" },
+        );
+        const chunk = await codec.encode(bytes);
+        expect(chunk[4]).toBe(1); // codestreams, not stored planes
+        // More packets, so more bytes than the maximal-precinct chunk.
+        expect(chunk.length).toBeGreaterThan(plainLength);
+        expect(await codec.decode(chunk)).toEqual(bytes);
+      }
+    }
+  });
+
+  it("has the core refuse a precinct list the class was not asked about", async () => {
+    // The WASM core applies the same rules at encode time. The class checks at
+    // creation, so reach the core with a configuration changed afterwards.
+    const codec = Htj2k.fromConfig(
+      { name: "htj2k", configuration: { xy_levels: 2, precincts: [[16, 16]] } },
+      { shape: [16, 16], dtype: "uint16" },
+    );
+    (codec.config.configuration as { xy_levels: number }).xy_levels = 0;
+    codec.config.configuration!.precincts = [
+      [16, 16],
+      [16, 16],
+    ];
+    await expect(codec.encode(new Uint8Array(512))).rejects.toThrow(/precincts has 2 entries/);
   });
 
   it("decodes version-1 chunks written before stored planes", async () => {

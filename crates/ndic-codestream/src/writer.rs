@@ -2,15 +2,19 @@
 //! codestream with always-on `TLM`/`PLT` indexing.
 //!
 //! The writer emits `SOC SIZ COD QCD CAP COM TLM / SOT PLT SOD <packets> EOC`
-//! with RPCL progression by default, one quality layer, maximal precincts,
-//! and cleanup-only HT code-blocks — the same shape `OpenJPH` produces, plus
-//! the indexing markers.
+//! with RPCL progression by default, one quality layer, and cleanup-only HT
+//! code-blocks — the same shape `OpenJPH` produces, plus the indexing
+//! markers. Precincts are maximal unless [`EncodeParams::precincts`] gives
+//! their sizes, in which case `COD` carries them (`Scod` bit 0) and each
+//! precinct is one packet.
 
 extern crate alloc;
 
 use alloc::vec::Vec;
 
-use ndic_core::{CoeffPlane, EncodeParams, Error, ProgressionOrder, Result, SampleType};
+use ndic_core::{
+    CoeffPlane, EncodeParams, Error, ProgressionOrder, Result, SampleType, precinct_exponents,
+};
 use ndic_htj2k::dwt;
 
 use crate::geometry::{
@@ -28,9 +32,9 @@ use crate::quant::Quant;
 /// with the 5/3 wavelet.
 ///
 /// # Errors
-/// [`Error::InvalidArgument`] on inconsistent inputs, [`Error::Unsupported`]
-/// for parameter combinations the writer does not support (9/7, multiple
-/// layers, custom precincts).
+/// [`Error::InvalidArgument`] on inconsistent inputs, including precinct
+/// sizes [`precinct_exponents`] refuses; [`Error::Unsupported`] for parameter
+/// combinations the writer does not support (9/7, multiple layers).
 pub fn encode_image(
     comps: &[CoeffPlane<'_>],
     dtype: SampleType,
@@ -86,11 +90,15 @@ pub fn encode_image_with_depth(
             message: "writer emits a single quality layer".into(),
         });
     }
-    if !params.precincts.is_empty() {
-        return Err(Error::Unsupported {
-            message: "writer uses maximal precincts".into(),
-        });
-    }
+    let levels = params.xy_levels;
+    // Empty for maximal precincts, otherwise one `(PPx, PPy)` per resolution. Every exponent
+    // above resolution 0 is at least 1, which the band-coordinate halving below relies on.
+    let precinct_sizes: Vec<[u32; 2]> = params
+        .precincts
+        .iter()
+        .map(|&(w, h)| [u32::from(w), u32::from(h)])
+        .collect();
+    let precincts = precinct_exponents(&precinct_sizes, levels)?;
     let (cbw, cbh) = (
         usize::from(params.code_block.0),
         usize::from(params.code_block.1),
@@ -133,8 +141,32 @@ pub fn encode_image_with_depth(
         }
     }
 
-    let levels = params.xy_levels;
     let quant = check_datapath(levels, bit_depth)?;
+
+    // `COD` is built first: it is where the reader takes each resolution's precinct exponents
+    // from, so the writer reads them through the same `Cod::precinct_exp`.
+    #[allow(clippy::cast_possible_truncation)] // cb sides are 4..=1024
+    let (cbw_exp, cbh_exp) = (
+        (cbw.trailing_zeros() - 2) as u8,
+        (cbh.trailing_zeros() - 2) as u8,
+    );
+    let cod = Cod {
+        scod: u8::from(!precincts.is_empty()),
+        progression: progression_code(params.progression),
+        layers: 1,
+        mct: 0,
+        decomps: levels,
+        cb_width_exp: cbw_exp,
+        cb_height_exp: cbh_exp,
+        cb_style: 0x40
+            | if params.cbstyle.vertically_causal {
+                0x08
+            } else {
+                0
+            },
+        wavelet: 1,
+        precincts,
+    };
 
     // ---- per-component wavelet transform + block coding ---------------
     let mut resolutions: Vec<Vec<Vec<BandBlocks>>> = Vec::new(); // [comp][res][band]
@@ -147,7 +179,8 @@ pub fn encode_image_with_depth(
         let mut per_res = Vec::with_capacity(usize::from(levels) + 1);
         for r in 0..=levels {
             let bands = bands_of_resolution(width, height, levels, r);
-            let (ecbw, ecbh) = effective_cb(cbw, cbh, 15, 15, r);
+            let (ppx, ppy) = cod.precinct_exp(r);
+            let (ecbw, ecbh) = effective_cb(cbw, cbh, ppx, ppy, r);
             let mut band_blocks = Vec::with_capacity(bands.len());
             for band in &bands {
                 band_blocks.push(code_band(
@@ -160,14 +193,18 @@ pub fn encode_image_with_depth(
     }
 
     // ---- packets in progression order ---------------------------------
-    // A maximal precinct spans 2^15 samples of its resolution, so a larger resolution splits into
-    // several precincts, each a packet holding its share of every band's code-blocks.
+    // A resolution wider or taller than its precinct size splits into several precincts, each a
+    // packet holding its share of every band's code-blocks. That holds for explicit sizes and
+    // for the maximal 2^15 alike.
     let packet_order = packet_sequence(
-        progression_code(params.progression),
+        cod.progression,
         comps.len(),
         levels,
-        |r| precinct_grid(width, height, levels, r, 15, 15),
-        |_| (15, 15),
+        |r| {
+            let (ppx, ppy) = cod.precinct_exp(r);
+            precinct_grid(width, height, levels, r, ppx, ppy)
+        },
+        |r| cod.precinct_exp(r),
     );
     // Headers come first, so the tile-part's length and its PLT are known before any block data
     // is written, and the data moves once, straight into the codestream.
@@ -175,16 +212,19 @@ pub fn encode_image_with_depth(
     let mut packet_lengths = Vec::with_capacity(packet_order.len());
     let mut body_len = 0usize;
     for (c, r, px, py) in packet_order {
-        let (ecbw, ecbh) = effective_cb(cbw, cbh, 15, 15, r);
-        // Precinct exponents in band coordinates.
-        let pp = 15 - u8::from(r > 0);
+        let (ppx, ppy) = cod.precinct_exp(r);
+        let (ecbw, ecbh) = effective_cb(cbw, cbh, ppx, ppy, r);
+        // Precinct exponents in band coordinates: a subband of a resolution above 0 has half
+        // the resolution's extent.
+        let halved = u8::from(r > 0);
+        let (bpx, bpy) = (ppx - halved, ppy - halved);
         let bands = bands_of_resolution(width, height, levels, r);
         let precinct: Vec<BandBlocks> = bands
             .iter()
             .zip(&mut resolutions[c][usize::from(r)])
             .map(|(band, coded)| {
                 let (bx0, by0, nx, ny) =
-                    precinct_block_range(band.w, band.h, pp, pp, px, py, ecbw, ecbh);
+                    precinct_block_range(band.w, band.h, bpx, bpy, px, py, ecbw, ecbh);
                 // Each block belongs to one precinct, so it moves out rather than being copied.
                 let blocks = (by0..by0 + ny)
                     .flat_map(|by| (bx0..bx0 + nx).map(move |bx| (bx, by)))
@@ -270,28 +310,6 @@ pub fn encode_image_with_depth(
             .collect(),
     };
     push_segment(&mut out, markers::SIZ, &siz.to_bytes())?;
-    #[allow(clippy::cast_possible_truncation)] // cb sides are 4..=1024
-    let (cbw_exp, cbh_exp) = (
-        (cbw.trailing_zeros() - 2) as u8,
-        (cbh.trailing_zeros() - 2) as u8,
-    );
-    let cod = Cod {
-        scod: 0,
-        progression: progression_code(params.progression),
-        layers: 1,
-        mct: 0,
-        decomps: levels,
-        cb_width_exp: cbw_exp,
-        cb_height_exp: cbh_exp,
-        cb_style: 0x40
-            | if params.cbstyle.vertically_causal {
-                0x08
-            } else {
-                0
-            },
-        wavelet: 1,
-        precincts: Vec::new(),
-    };
     push_segment(&mut out, markers::COD, &cod.to_bytes())?;
     push_segment(&mut out, markers::QCD, &quant.to_bytes())?;
     push_segment(

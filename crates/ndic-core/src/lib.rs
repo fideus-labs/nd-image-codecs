@@ -26,5 +26,8 @@ mod plane;
 
 pub use dtype::SampleType;
 pub use error::{Error, Result};
-pub use params::{CodeBlockStyle, EncodeParams, ProgressionOrder, WaveletKind};
+pub use params::{
+    CodeBlockStyle, EncodeParams, MAX_PRECINCT_SIDE, ProgressionOrder, WaveletKind,
+    precinct_exponents,
+};
 pub use plane::{CoeffPlane, VolumeView};

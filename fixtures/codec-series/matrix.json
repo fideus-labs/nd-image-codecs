@@ -6223,6 +6223,415 @@
       ]
     },
     {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-one",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "options": {
+        "precincts": [
+          [
+            128,
+            128
+          ]
+        ]
+      },
+      "expected": [
+        {
+          "name": "nd_lift",
+          "configuration": {
+            "version": "0.1",
+            "transforms": [
+              {
+                "axis": "z",
+                "dimension": 0,
+                "kind": "lift53",
+                "levels": 2,
+                "group": 0
+              }
+            ]
+          }
+        },
+        {
+          "name": "htj2k",
+          "configuration": {
+            "xy_levels": 5,
+            "reversible": true,
+            "progression": "RPCL",
+            "index": true,
+            "precincts": [
+              [
+                128,
+                128
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-short",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "options": {
+        "precincts": [
+          [
+            32,
+            32
+          ],
+          [
+            64,
+            64
+          ],
+          [
+            128,
+            128
+          ]
+        ]
+      },
+      "expected": [
+        {
+          "name": "nd_lift",
+          "configuration": {
+            "version": "0.1",
+            "transforms": [
+              {
+                "axis": "z",
+                "dimension": 0,
+                "kind": "lift53",
+                "levels": 2,
+                "group": 0
+              }
+            ]
+          }
+        },
+        {
+          "name": "htj2k",
+          "configuration": {
+            "xy_levels": 5,
+            "reversible": true,
+            "progression": "RPCL",
+            "index": true,
+            "precincts": [
+              [
+                32,
+                32
+              ],
+              [
+                64,
+                64
+              ],
+              [
+                128,
+                128
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "yx/512x512/uint16/nd-lift-ht/precincts-full",
+      "axes": [
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        512,
+        512
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "options": {
+        "precincts": [
+          [
+            16,
+            16
+          ],
+          [
+            32,
+            32
+          ],
+          [
+            64,
+            64
+          ],
+          [
+            128,
+            128
+          ],
+          [
+            256,
+            256
+          ],
+          [
+            512,
+            512
+          ]
+        ]
+      },
+      "expected": [
+        {
+          "name": "htj2k",
+          "configuration": {
+            "xy_levels": 5,
+            "reversible": true,
+            "progression": "RPCL",
+            "index": true,
+            "precincts": [
+              [
+                16,
+                16
+              ],
+              [
+                32,
+                32
+              ],
+              [
+                64,
+                64
+              ],
+              [
+                128,
+                128
+              ],
+              [
+                256,
+                256
+              ],
+              [
+                512,
+                512
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-non-square",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "options": {
+        "precincts": [
+          [
+            64,
+            128
+          ]
+        ]
+      },
+      "expected": [
+        {
+          "name": "nd_lift",
+          "configuration": {
+            "version": "0.1",
+            "transforms": [
+              {
+                "axis": "z",
+                "dimension": 0,
+                "kind": "lift53",
+                "levels": 2,
+                "group": 0
+              }
+            ]
+          }
+        },
+        {
+          "name": "htj2k",
+          "configuration": {
+            "xy_levels": 5,
+            "reversible": true,
+            "progression": "RPCL",
+            "index": true,
+            "precincts": [
+              [
+                64,
+                128
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "zyx/16x64x64/uint16/nd-lift-ht/precincts-lowered-levels",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        16,
+        64,
+        64
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "options": {
+        "precincts": [
+          [
+            16,
+            16
+          ],
+          [
+            32,
+            32
+          ]
+        ]
+      },
+      "expected": [
+        {
+          "name": "nd_lift",
+          "configuration": {
+            "version": "0.1",
+            "transforms": [
+              {
+                "axis": "z",
+                "dimension": 0,
+                "kind": "lift53",
+                "levels": 2,
+                "group": 0
+              }
+            ]
+          }
+        },
+        {
+          "name": "htj2k",
+          "configuration": {
+            "xy_levels": 3,
+            "reversible": true,
+            "progression": "RPCL",
+            "index": true,
+            "precincts": [
+              [
+                16,
+                16
+              ],
+              [
+                32,
+                32
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-size-1",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "options": {
+        "xy_levels": 0,
+        "precincts": [
+          [
+            1,
+            1
+          ]
+        ]
+      },
+      "expected": [
+        {
+          "name": "nd_lift",
+          "configuration": {
+            "version": "0.1",
+            "transforms": [
+              {
+                "axis": "z",
+                "dimension": 0,
+                "kind": "lift53",
+                "levels": 2,
+                "group": 0
+              }
+            ]
+          }
+        },
+        {
+          "name": "htj2k",
+          "configuration": {
+            "xy_levels": 0,
+            "reversible": true,
+            "progression": "RPCL",
+            "index": true,
+            "precincts": [
+              [
+                1,
+                1
+              ]
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "zyx/32x256x256/float32/nd-zfp/precincts-ignored-by-zfp",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "float32",
+      "family": "nd-zfp",
+      "options": {
+        "precincts": [
+          [
+            128,
+            128
+          ]
+        ]
+      },
+      "expected": [
+        {
+          "name": "zfp",
+          "configuration": {
+            "mode": "reversible"
+          }
+        }
+      ]
+    },
+    {
       "name": "zyw/32x256x256/uint16/nd-lift-ht/no-x-axis",
       "axes": [
         "z",
@@ -6325,6 +6734,237 @@
       "dtype": "float32",
       "family": "nd-zfp",
       "error": true
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-empty",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": []
+      }
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-zero-side",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": [
+          [
+            0,
+            64
+          ]
+        ]
+      }
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-not-a-power-of-two",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": [
+          [
+            100,
+            128
+          ]
+        ]
+      }
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-side-too-large",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": [
+          [
+            65536,
+            65536
+          ]
+        ]
+      }
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-size-1-repeated",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": [
+          [
+            1,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-size-1-above-r0",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": [
+          [
+            64,
+            64
+          ],
+          [
+            1,
+            64
+          ]
+        ]
+      }
+    },
+    {
+      "name": "zyx/32x256x256/uint16/nd-lift-ht/precincts-too-many",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": [
+          [
+            4,
+            4
+          ],
+          [
+            8,
+            8
+          ],
+          [
+            16,
+            16
+          ],
+          [
+            32,
+            32
+          ],
+          [
+            64,
+            64
+          ],
+          [
+            128,
+            128
+          ],
+          [
+            256,
+            256
+          ]
+        ]
+      }
+    },
+    {
+      "name": "zyx/16x64x64/uint16/nd-lift-ht/precincts-too-many-for-lowered-levels",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        16,
+        64,
+        64
+      ],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "error": true,
+      "options": {
+        "precincts": [
+          [
+            4,
+            4
+          ],
+          [
+            8,
+            8
+          ],
+          [
+            16,
+            16
+          ],
+          [
+            32,
+            32
+          ],
+          [
+            64,
+            64
+          ]
+        ]
+      }
     }
   ]
 }

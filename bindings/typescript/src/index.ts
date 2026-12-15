@@ -260,7 +260,108 @@ export interface Htj2kConfig {
     reversible?: boolean;
     progression?: string;
     index?: boolean;
+    /**
+     * Precinct sizes for the encoder: `[width, height]` pairs in samples, one
+     * per resolution, coarsest first, the last one repeated for every finer
+     * resolution. Unset means maximal precincts, and the member is then left
+     * out of the metadata.
+     */
+    precincts?: [number, number][];
   };
+}
+
+/** The largest precinct side, in samples: `PPx` and `PPy` are four-bit exponents. */
+const MAX_PRECINCT_SIDE = 32768;
+
+/** A value as it reads in an error message. */
+function shown(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * Checks a `precincts` list against `xyLevels` and returns a copy of it,
+ * unchanged and not expanded. The one statement of the rules for TypeScript:
+ * the {@link Htj2k} class and {@link codecSeries} both call it, so the codec
+ * and the builder cannot disagree about what a valid list is. The rules and
+ * the wording of each refusal are those of the Rust
+ * `ndic_core::precinct_exponents`, which the WASM encoder applies again at
+ * encode time; `spec/codecs/htj2k/README.md` is their specification.
+ *
+ * `lowered` is given when a builder lowered `xy_levels` for a small chunk
+ * plane. It only changes the message for a list that is too long, so that it
+ * says why fewer entries apply.
+ *
+ * @throws Error for a value that is not a list of pairs of integers, an empty
+ *   list, more than `xyLevels + 1` entries, a side that is not a power of two
+ *   from 1 to 32768, or a side of 1 that applies above resolution 0, directly
+ *   or through the repeat rule.
+ */
+function checkPrecincts(
+  precincts: unknown,
+  xyLevels: number,
+  lowered?: { requested: number; height: number; width: number },
+): [number, number][] {
+  if (!Array.isArray(precincts)) {
+    throw new Error(`precincts must be a list of [width, height] pairs, got ${shown(precincts)}`);
+  }
+  if (precincts.length === 0) {
+    throw new Error("precincts must not be empty; leave it unset for maximal precincts");
+  }
+  const pairs = precincts.map((entry: unknown, i): [number, number] => {
+    if (
+      !Array.isArray(entry) ||
+      entry.length !== 2 ||
+      !entry.every((side) => Number.isInteger(side))
+    ) {
+      throw new Error(
+        `precincts[${i}] = ${shown(entry)}: each entry must be a [width, height] pair of integers`,
+      );
+    }
+    return [entry[0], entry[1]];
+  });
+
+  const resolutions = xyLevels + 1;
+  if (pairs.length > resolutions) {
+    if (lowered !== undefined) {
+      throw new Error(
+        `precincts has ${pairs.length} entries, but the builder lowers xy_levels from ` +
+          `${lowered.requested} to ${xyLevels} for the ${lowered.height} x ${lowered.width} ` +
+          `(y, x) chunk plane, and a list for xy_levels = ${xyLevels} has at most ` +
+          `${resolutions}; shorten it, or give a single entry to use one size at every resolution`,
+      );
+    }
+    throw new Error(
+      `precincts has ${pairs.length} entries, but xy_levels = ${xyLevels} gives ` +
+        `${resolutions} resolution${resolutions === 1 ? "" : "s"}; give at most one ` +
+        "[width, height] per resolution, coarsest first",
+    );
+  }
+  // A power of two has one bit set. The range test comes first, so the bitwise
+  // test only ever sees a value that fits 32 bits.
+  const isSide = (side: number) =>
+    side >= 1 && side <= MAX_PRECINCT_SIDE && (side & (side - 1)) === 0;
+  for (let r = 0; r < resolutions; r += 1) {
+    const i = Math.min(r, pairs.length - 1);
+    const [width, height] = pairs[i];
+    if (!isSide(width) || !isSide(height)) {
+      throw new Error(
+        `precincts[${i}] = [${width}, ${height}]: each side must be a power of two ` +
+          `from 1 to ${MAX_PRECINCT_SIDE}`,
+      );
+    }
+    if (r > 0 && (width === 1 || height === 1)) {
+      const repeated = i === r ? "" : " (the last entry repeats for every finer resolution)";
+      throw new Error(
+        `precincts[${i}] = [${width}, ${height}] applies to resolution ${r}${repeated}: a ` +
+          "side of 1 is allowed only at resolution 0",
+      );
+    }
+  }
+  return pairs;
 }
 
 /** Chunk geometry an array-to-bytes codec needs beyond its configuration. */
@@ -335,12 +436,20 @@ export class Htj2k {
     public readonly config: Htj2kConfig,
     public readonly meta?: Htj2kChunkMeta,
   ) {
-    const { xy_levels = 5, progression = "RPCL" } = config.configuration ?? {};
+    const { xy_levels = 5, progression = "RPCL", precincts } = config.configuration ?? {};
     if (!Number.isInteger(xy_levels) || xy_levels < 0 || xy_levels > 32) {
       throw new Error(`htj2k: xy_levels must be an integer in 0..=32, got ${xy_levels}`);
     }
     if (!HTJ2K_PROGRESSIONS.has(progression)) {
       throw new Error(`htj2k: unknown progression order ${JSON.stringify(progression)}`);
+    }
+    // Absent is how "unset" is spelled; anything else, `null` included, must be a valid list.
+    if (precincts !== undefined) {
+      try {
+        checkPrecincts(precincts, xy_levels);
+      } catch (cause) {
+        throw new Error(`htj2k: ${(cause as Error).message}`);
+      }
     }
     if (meta !== undefined && meta.shape.length < 2) {
       throw new Error("htj2k needs a chunk with trailing 2D (y, x) planes");
@@ -351,15 +460,29 @@ export class Htj2k {
     return new Htj2k(config, meta);
   }
 
-  /** The Zarr v3 codec metadata object (the schema the Rust codec parses). */
+  /**
+   * The Zarr v3 codec metadata object (the schema the Rust codec parses).
+   * `precincts` is written only when set, so metadata without it is what it
+   * has always been.
+   */
   toDict(): Required<Htj2kConfig> {
     const {
       xy_levels = 5,
       reversible = true,
       progression = "RPCL",
       index = true,
+      precincts,
     } = this.config.configuration ?? {};
-    return { name: "htj2k", configuration: { xy_levels, reversible, progression, index } };
+    return {
+      name: "htj2k",
+      configuration: {
+        xy_levels,
+        reversible,
+        progression,
+        index,
+        ...(precincts !== undefined && { precincts: checkPrecincts(precincts, xy_levels) }),
+      },
+    };
   }
 
   private chunkMeta(): Htj2kChunkMeta {
@@ -529,6 +652,19 @@ export interface CodecSeriesOptions {
   lift?: "delta" | "haar" | "lift53";
   /** In-plane levels at most, lowered for a small chunk plane (see `xyLevelCap`). */
   xyLevels?: number;
+  /**
+   * Precinct sizes for the `htj2k` plane codec (nd-lift-ht only; the other
+   * families ignore it): `[width, height]` pairs in samples, one per
+   * resolution, coarsest first, the last one repeated for every finer
+   * resolution. Unset means maximal precincts and no `precincts` member.
+   *
+   * The list is copied into the configuration unchanged, after being checked
+   * against the `xy_levels` the builder emits. That is `xyLevels` lowered for
+   * a small chunk plane, so a list with more entries than the emitted levels
+   * allow is refused even when `xyLevels` would have allowed it. A list of
+   * one entry never is.
+   */
+  precincts?: [number, number][];
   reversible?: boolean;
   deltaBackend?: "zstd" | "lz4";
   zfpRate?: number;
@@ -583,6 +719,9 @@ function reshapeGroups(shape: number[]): number[][] {
  * @param chunkShape Chunk size per dimension (same order as `axes`).
  * @param dtype Zarr v3 data-type name, e.g. `"uint16"`.
  * @param family One of `"nd-delta"`, `"nd-lift-ht"`, `"nd-zfp"`.
+ * @param opts Tuning options; see {@link CodecSeriesOptions}.
+ * @throws Error for inputs no series can be built from, including an invalid
+ *   `precincts` list for the nd-lift-ht family.
  */
 export function codecSeries(
   axes: string[],
@@ -597,6 +736,7 @@ export function codecSeries(
     removeDecorrelate = [],
     lift = "lift53",
     xyLevels = 5,
+    precincts,
     reversible = true,
     deltaBackend = "zstd",
     zfpRate,
@@ -682,15 +822,24 @@ export function codecSeries(
     if (transforms.length > 0) {
       codecs.push({ name: "nd_lift", configuration: { version: "0.1", transforms } });
     }
-    codecs.push({
-      name: "htj2k",
-      configuration: {
-        xy_levels: Math.min(xyLevels, xyLevelCap(chunkShape[y], chunkShape[x])),
-        reversible,
-        progression: "RPCL",
-        index: true,
-      },
-    });
+    const [height, width] = [chunkShape[y], chunkShape[x]];
+    const emittedLevels = Math.min(xyLevels, xyLevelCap(height, width));
+    const configuration: Record<string, unknown> = {
+      xy_levels: emittedLevels,
+      reversible,
+      progression: "RPCL",
+      index: true,
+    };
+    if (precincts !== undefined) {
+      // Checked against the levels emitted, not the levels asked for, so the
+      // builder never emits a configuration the codec refuses.
+      configuration.precincts = checkPrecincts(
+        precincts,
+        emittedLevels,
+        emittedLevels < xyLevels ? { requested: xyLevels, height, width } : undefined,
+      );
+    }
+    codecs.push({ name: "htj2k", configuration });
   } else {
     const nonsingleton = chunkShape.filter((c) => c > 1).length;
     if (nonsingleton > 4) {

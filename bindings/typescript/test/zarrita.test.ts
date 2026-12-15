@@ -79,6 +79,65 @@ describe.skipIf(!wasmBuilt)("zarrita adapters (WASM families)", () => {
     expect(cOrder(result)).toEqual([...data]);
   });
 
+  it("round-trips an nd-lift-ht store authored with the precincts option", async () => {
+    // 64 x 64 chunk planes: large enough to stay codestreams, and small enough
+    // that the builder lowers xy_levels (five asked for, three emitted) and
+    // leaves the list alone.
+    const axes = ["z", "y", "x"];
+    const shape = [4, 128, 128];
+    const chunkShape = [2, 64, 64];
+    const precincts: [number, number][] = [[16, 16], [32, 32]];
+    const codecs = codecSeries(axes, chunkShape, "uint16", "nd-lift-ht", { precincts });
+    expect(codecs[codecs.length - 1]).toEqual({
+      name: "htj2k",
+      configuration: { xy_levels: 3, reversible: true, progression: "RPCL", index: true, precincts },
+    });
+
+    const data = Uint16Array.from({ length: 4 * 128 * 128 }, (_, i) => {
+      const [z, y, x] = [i >> 14, (i >> 7) & 127, i & 127];
+      return z * 40 + ((x * 3 + y * 5) % 251) + Math.floor(x / 9) * 17;
+    });
+    const store = new Map<string, Uint8Array>();
+    const arr = await zarrita.create(store, {
+      shape,
+      chunkShape,
+      dtype: "uint16",
+      codecs,
+      fillValue: 0,
+    });
+    await zarrita.set(arr as never, null, { data, shape, stride: [16384, 128, 1] } as never);
+    const back = (await zarrita.get(await zarrita.open(store, { kind: "array" }))) as never;
+    expect(cOrder(back)).toEqual([...data]);
+
+    // The stored metadata carries the member, as given.
+    const metadata = JSON.parse(new TextDecoder().decode(store.get("/zarr.json")));
+    const stored = metadata.codecs[metadata.codecs.length - 1];
+    expect(stored.name).toBe("htj2k");
+    expect(stored.configuration.precincts).toEqual(precincts);
+
+    // Every chunk holds codestreams (container version 1, no stored plane)
+    // whose COD declares the partition: Scod bit 0, then one precinct byte per
+    // resolution. [16, 16] is exponent 4, [32, 32] is 5, repeated above it.
+    const chunks = [...store].filter(([key]) => key.startsWith("/c/"));
+    expect(chunks).toHaveLength(8);
+    for (const [key, chunk] of chunks) {
+      expect(new TextDecoder().decode(chunk.subarray(0, 4)), key).toBe("ndht");
+      expect(chunk[4], key).toBe(1);
+      // SOC then SIZ open the first plane's codestream; walk to its COD.
+      let pos = chunk.findIndex(
+        (_, i) => chunk[i] === 0xff && chunk[i + 1] === 0x4f && chunk[i + 2] === 0xff && chunk[i + 3] === 0x51,
+      );
+      expect(pos, key).toBeGreaterThan(0);
+      pos += 2;
+      while (!(chunk[pos] === 0xff && chunk[pos + 1] === 0x52)) {
+        pos += 2 + ((chunk[pos + 2] << 8) | chunk[pos + 3]);
+      }
+      const cod = chunk.subarray(pos + 4, pos + 2 + ((chunk[pos + 2] << 8) | chunk[pos + 3]));
+      expect(cod[0] & 1, key).toBe(1);
+      expect([...cod.subarray(10)], key).toEqual([0x44, 0x55, 0x55, 0x55]);
+    }
+  });
+
   it("round-trips an nd-zfp store reversibly", async () => {
     const data = Float32Array.from({ length: 512 }, (_, i) => Math.fround(i / 7 - 30));
     const result = await roundtrip("nd-zfp", "float32", data);

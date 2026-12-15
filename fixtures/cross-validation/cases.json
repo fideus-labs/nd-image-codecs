@@ -97,6 +97,15 @@
       "options": { "xy_levels": 2 }
     },
     {
+      "name": "lift-ht-precincts-uint16",
+      "shape": [128, 128],
+      "axes": ["y", "x"],
+      "chunk_shape": [64, 64],
+      "dtype": "uint16",
+      "family": "nd-lift-ht",
+      "options": { "precincts": [[16, 16], [32, 32]] }
+    },
+    {
       "name": "zfp-reversible-float32",
       "shape": [8, 24, 24],
       "axes": ["z", "y", "x"],

@@ -63,6 +63,31 @@ OPTION_CASES: list[tuple[str, list[str], list[int], str, str, dict]] = [
      {"decorrelate": [0]}),
     ("zfp-rate8", ["z", "y", "x"], [32, 256, 256], "float32", "nd-zfp", {"zfp_rate": 8.0}),
     ("zfp-rate6.5", ["x", "y", "z"], [256, 256, 32], "float32", "nd-zfp", {"zfp_rate": 6.5}),
+    # `precincts`: [width, height] pairs for the htj2k plane codec, coarsest
+    # resolution first, the last entry repeated. The builder copies the list
+    # unchanged after checking it against the xy_levels it emits.
+    # One entry, used at every resolution.
+    ("precincts-one", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[128, 128]]}),
+    # A list shorter than the six resolutions: the last entry repeats.
+    ("precincts-short", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[32, 32], [64, 64], [128, 128]]}),
+    # One entry per resolution.
+    ("precincts-full", ["y", "x"], [512, 512], "uint16", "nd-lift-ht",
+     {"precincts": [[16, 16], [32, 32], [64, 64], [128, 128], [256, 256], [512, 512]]}),
+    # Width first, then height.
+    ("precincts-non-square", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[64, 128]]}),
+    # A 64 x 64 chunk plane gets three levels, not five: the list is checked
+    # against three and emitted as given beside `xy_levels: 3`.
+    ("precincts-lowered-levels", ["z", "y", "x"], [16, 64, 64], "uint16", "nd-lift-ht",
+     {"precincts": [[16, 16], [32, 32]]}),
+    # A side of 1 is valid at resolution 0, here the only resolution.
+    ("precincts-size-1", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"xy_levels": 0, "precincts": [[1, 1]]}),
+    # Another family ignores the option: no member, no check.
+    ("precincts-ignored-by-zfp", ["z", "y", "x"], [32, 256, 256], "float32", "nd-zfp",
+     {"precincts": [[128, 128]]}),
 ]
 
 # (suffix, axes, chunk_shape, dtype, family, options) — every implementation
@@ -74,6 +99,28 @@ ERROR_CASES: list[tuple[str, list[str], list[int], str, str, dict]] = [
     ("unknown-dtype", ["z", "y", "x"], [32, 256, 256], "complex64", "nd-delta", {}),
     ("decorr-x-rejected", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht", {"decorrelate": [2]}),
     ("zfp-too-many-dims", ["t", "c", "z", "y", "x"], [8, 4, 32, 256, 256], "float32", "nd-zfp", {}),
+    # `precincts` the htj2k codec would refuse, so the builder refuses them.
+    ("precincts-empty", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": []}),
+    ("precincts-zero-side", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[0, 64]]}),
+    ("precincts-not-a-power-of-two", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[100, 128]]}),
+    ("precincts-side-too-large", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[65536, 65536]]}),
+    # A side of 1 would repeat into resolutions 1 to 5.
+    ("precincts-size-1-repeated", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[1, 1]]}),
+    # ... or is given directly for resolution 1.
+    ("precincts-size-1-above-r0", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[64, 64], [1, 64]]}),
+    # Seven entries for six resolutions.
+    ("precincts-too-many", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht",
+     {"precincts": [[4, 4], [8, 8], [16, 16], [32, 32], [64, 64], [128, 128], [256, 256]]}),
+    # Five entries: the five levels asked for allow six, the three levels a
+    # 64 x 64 chunk plane gets allow four.
+    ("precincts-too-many-for-lowered-levels", ["z", "y", "x"], [16, 64, 64], "uint16", "nd-lift-ht",
+     {"precincts": [[4, 4], [8, 8], [16, 16], [32, 32], [64, 64]]}),
 ]
 
 
