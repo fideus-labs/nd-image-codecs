@@ -16,7 +16,8 @@ use ndic_core::{Error, Result};
 use ndic_htj2k::{BlockPasses, dwt};
 
 use crate::geometry::{
-    bands_of_resolution, effective_cb, packet_sequence, precinct_block_range, precinct_grid,
+    bands_of_resolution, effective_cb, packet_sequence, packet_visits, precinct_block_range,
+    precinct_grid,
 };
 use crate::markers::{self, Cap, Cod, Siz, Sot, parse_com, parse_plt, parse_tlm};
 use crate::packet::{ParseBand, parse_packet_header};
@@ -66,6 +67,10 @@ pub struct Codestream<'a> {
     /// For a [`Codestream::parse_prefix`] of a truncated stream this is the
     /// *declared* extent (from `Psot`), which may exceed the bytes on hand.
     total_len: usize,
+    /// Whether every tile-part's body extent is known: from `Psot`, or for an
+    /// open-ended (`Psot == 0`) tile-part from the `EOC` it runs to. Only a
+    /// prefix that stops inside an open-ended tile-part leaves it unknown.
+    extent_known: bool,
     /// The `SIZ` marker.
     pub siz: Siz,
     /// The `COD` marker.
@@ -196,6 +201,7 @@ impl<'a> Codestream<'a> {
         // ---- tile-parts ------------------------------------------------
         let mut tile_parts: Vec<TilePart> = Vec::new();
         let total_len;
+        let mut extent_known = true;
         // The declared full-stream extent from the tile-parts on hand:
         // `Psot`-carrying tile-parts end at a known byte and the last one is
         // followed by `EOC`; an open-ended (`Psot == 0`) tile-part in a
@@ -277,6 +283,7 @@ impl<'a> Codestream<'a> {
                 if strict || data.ends_with(&markers::EOC.to_be_bytes()) {
                     data.len().saturating_sub(2)
                 } else {
+                    extent_known = false;
                     data.len()
                 }
             } else {
@@ -297,6 +304,7 @@ impl<'a> Codestream<'a> {
         Ok(Self {
             data,
             total_len,
+            extent_known,
             siz,
             cod,
             quant,
@@ -508,15 +516,27 @@ impl<'a> Codestream<'a> {
             }
         };
 
-        // Every packet is at least one byte (the empty-packet bit), and the
-        // packets of resolutions `0..=max_res` must all be on hand, prefix or
-        // not. Checking that first keeps a short header that declares a
-        // huge precinct grid from driving the plane and sequence allocations.
-        if self.packets_through(max_res) > body.len() {
+        // Every packet is at least one byte (the empty-packet bit). So the
+        // tile-parts declare a byte at least for every packet of the stream,
+        // and the packets of resolutions `0..=max_res` are on hand, prefix or
+        // not. Both are checked before anything is allocated, so a short
+        // stream whose header declares a huge precinct grid is refused,
+        // whichever resolution is asked for.
+        let declared = self
+            .tile_parts
+            .iter()
+            .map(|tp| tp.body.len())
+            .fold(0usize, usize::saturating_add);
+        if (self.extent_known && self.packets_through(levels) > declared)
+            || self.packets_through(max_res) > body.len()
+        {
             return Err(err(body.len(), "packet body truncated"));
         }
 
-        let mut planes = alloc::vec![alloc::vec![0i32; width * height]; ncomps];
+        // Resolutions `0..=max_res` fill the top-left `out_w x out_h` of the
+        // Mallat plane, so that region is all a reduced decode allocates.
+        let (out_w, out_h) = dwt::level_dims(width, height, levels - max_res);
+        let mut planes = alloc::vec![alloc::vec![0i32; out_w * out_h]; ncomps];
         let (cbw_n, cbh_n) = self.cod.cb_size();
         let uses_sop = self.cod.scod & 2 != 0;
         let uses_eph = self.cod.scod & 4 != 0;
@@ -526,17 +546,25 @@ impl<'a> Codestream<'a> {
         // LRCP/RLCP/RPCL that is the last packet before any higher
         // resolution, under PCRL/CPRL the last component's. This is what
         // makes a byte-range *prefix* decodable — the packets past it need
-        // not exist.
-        let sequence = self.packet_sequence();
-        let last_needed = sequence.iter().rposition(|&(_, res, _, _)| res <= max_res);
+        // not exist. The visit order is generated as it goes, so the packets
+        // past it are never enumerated either, and the ones before it are
+        // each a byte on hand.
+        let mut unread = self.packets_through(max_res);
+        let visits = packet_visits(
+            self.cod.progression,
+            ncomps,
+            levels,
+            |r| self.precinct_grid(r),
+            |r| self.cod.precinct_exp(r),
+        );
 
         let mut cursor = 0usize;
         // One block buffer for the whole decode. `decode_block` fully overwrites its
         // `width x height` region, so a reused buffer needs no zeroing between blocks.
         let mut out: Vec<u32> = Vec::new();
         let mut block_decoder = ndic_htj2k::BlockDecoder::new();
-        for (i, (comp, res, ppx_i, ppy_i)) in sequence.into_iter().enumerate() {
-            if last_needed.is_none_or(|last| i > last) {
+        for (comp, res, ppx_i, ppy_i) in visits {
+            if unread == 0 {
                 break;
             }
             if cursor > body.len() {
@@ -614,7 +642,7 @@ impl<'a> Codestream<'a> {
                 // stores. Row slices hoist the index math and bounds checks out of the sample loop.
                 let plane = planes[comp].as_mut_slice();
                 for y in 0..rect.h {
-                    let dst_start = (band.y0 + rect.y + y) * width + band.x0 + rect.x;
+                    let dst_start = (band.y0 + rect.y + y) * out_w + band.x0 + rect.x;
                     let dst = &mut plane[dst_start..dst_start + rect.w];
                     let src = &out[y * rect.w..(y + 1) * rect.w];
                     for (d, &s) in dst.iter_mut().zip(src) {
@@ -623,28 +651,15 @@ impl<'a> Codestream<'a> {
                 }
             }
             cursor = p;
+            if res <= max_res {
+                unread -= 1;
+            }
         }
 
         // Inverse wavelet over the decoded region.
-        let (out_w, out_h) = dwt::level_dims(width, height, levels - max_res);
-        let mut comps_out = Vec::with_capacity(ncomps);
-        for plane in &mut planes {
-            // At full width the region is the plane's leading rows, so it is taken in place
-            // rather than copied into a fresh buffer.
-            let mut region = if out_w == width {
-                let mut region = core::mem::take(plane);
-                region.truncate(out_w * out_h);
-                region
-            } else {
-                let mut region = alloc::vec![0i32; out_w * out_h];
-                for y in 0..out_h {
-                    region[y * out_w..(y + 1) * out_w]
-                        .copy_from_slice(&plane[y * width..y * width + out_w]);
-                }
-                region
-            };
-            dwt::simd::inverse_53(&mut region, out_w, out_h, max_res)?;
-            comps_out.push(region);
+        let mut comps_out = planes;
+        for region in &mut comps_out {
+            dwt::simd::inverse_53(region, out_w, out_h, max_res)?;
         }
 
         // Inverse RCT, then the DC level un-shift with clamping.

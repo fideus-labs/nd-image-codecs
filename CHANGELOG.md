@@ -17,10 +17,14 @@
   encoded byte is what it was. The reader also decodes explicit precincts under
   the `PCRL` and `CPRL` progressions, which it refused before.
   Before it enumerates the packet order, `Codestream::packet_index` compares
-  the packet count the header declares with the `PLT` entries, and
-  `Codestream::decode_to_resolution` checks that count against the body bytes
-  on hand, one byte at least per packet it must read. So a short stream that
-  declares a billion tiny precincts is refused, not allocated. See
+  the packet count the header declares with the `PLT` entries. Before it
+  allocates, `Codestream::decode_to_resolution` checks, at one byte at least
+  a packet, every packet against the body the tile-parts declare and the
+  packets of the resolutions it decodes against the bytes on hand. It then
+  allocates only those resolutions and generates the packet order as it reads
+  (`geometry::packet_visits`), stopping after the last packet it needs. So a
+  short stream that declares a billion tiny precincts is refused, not
+  allocated, whichever resolution is asked for. See
   [Byte-Range Access](docs/architecture/range-access.md#precincts-measured-guidance-for-region-plans)
   for what the partition costs and saves, and the
   [`htj2k` specification](spec/codecs/htj2k/README.md) for the rules.
@@ -55,9 +59,11 @@
   refuses a stream with more before coding it when `emit_tlm_plt` is set. The
   `htj2k` codec stores such a chunk plane instead of failing the write. It
   also stores, without coding, a plane whose packets alone, at one byte each
-  and two with the index, reach the stored plane's length, as coding would
-  have. `ndic_codestream::packet_count` and `MAX_INDEXED_PACKETS` expose the
-  count and the bound.
+  and two with the index, reach the plane's sample bytes, as coding would
+  have, and refuses such a plane past the HT datapath, as coding would have.
+  `ndic_codestream::packet_count` and `MAX_INDEXED_PACKETS` expose the count
+  and the bound, and `writer::check_datapath`, now public, the sample-depth
+  check.
 
   Array metadata that carries `precincts` is refused by the Rust and Python
   codecs of 0.3 and earlier, which reject unknown members as the specification

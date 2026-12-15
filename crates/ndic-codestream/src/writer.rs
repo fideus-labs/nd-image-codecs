@@ -486,9 +486,13 @@ fn progression_code(p: ProgressionOrder) -> u8 {
 /// The reversible quantization for `levels` decompositions of `bit_depth` samples, refused when
 /// a subband would exceed the 32-bit HT datapath.
 ///
+/// [`encode_image_with_depth`] applies it to every stream, and a reduced-resolution read of a
+/// [`StoredPlane`](crate::container::StoredPlane) to the plane it lifts, so a caller that
+/// stores a plane instead of coding it checks the plane's [`sample_depth`] with it first.
+///
 /// # Errors
 /// [`Error::Unsupported`] when `K_max` exceeds 30.
-pub(crate) fn check_datapath(levels: u8, bit_depth: u8) -> Result<Quant> {
+pub fn check_datapath(levels: u8, bit_depth: u8) -> Result<Quant> {
     let quant = Quant::reversible(levels, bit_depth, false)?;
     // The scalar HT coder uses a 32-bit datapath: K_max <= 30.
     let k_max_max = (0..=levels)

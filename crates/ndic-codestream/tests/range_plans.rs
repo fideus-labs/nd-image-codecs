@@ -112,6 +112,68 @@ fn prefix_decode_with_precincts_equals_downsampled_full_decode() {
     }
 }
 
+/// Every progression, three components, explicit precincts: the bytes through the last packet
+/// of resolutions `0..=r` decode resolution `r` as the full stream does. Under PCRL and CPRL
+/// those packets interleave with finer ones, so the prefix carries some of them, and the
+/// decoder must stop after the last packet it needs without reading past the prefix.
+#[test]
+fn prefixes_decode_under_every_progression() {
+    use ndic_core::ProgressionOrder as P;
+    let (width, height) = (61, 37);
+    let samples: Vec<Vec<i32>> = (0..3)
+        .map(|c| {
+            gradient(width, height)
+                .into_iter()
+                .map(|v| (v + 61 * c) % 256)
+                .collect()
+        })
+        .collect();
+    let planes: Vec<CoeffPlane<'_>> = samples
+        .iter()
+        .map(|s| CoeffPlane::new(s, width, height).unwrap())
+        .collect();
+    for progression in [P::Lrcp, P::Rlcp, P::Rpcl, P::Pcrl, P::Cprl] {
+        let params = EncodeParams {
+            xy_levels: 3,
+            precincts: vec![[4, 4], [4, 8], [8, 4], [16, 16]],
+            progression,
+            ..EncodeParams::default()
+        };
+        let bytes = encode_image(&planes, SampleType::U8, &params).unwrap();
+        let cs = Codestream::parse(&bytes).unwrap();
+        let spans = cs.packet_index().unwrap();
+        for r in 0..=3u8 {
+            let end = spans
+                .iter()
+                .filter(|s| s.res <= r)
+                .map(|s| s.offset + s.len)
+                .max()
+                .unwrap();
+            let full = cs.decode_to_resolution(r).unwrap();
+            let partial = Codestream::parse_prefix(&bytes[..end])
+                .unwrap()
+                .decode_to_resolution(r)
+                .unwrap();
+            assert_eq!(
+                (partial.width, partial.height),
+                (full.width, full.height),
+                "{progression:?} R{r}"
+            );
+            assert_eq!(partial.comps, full.comps, "{progression:?} R{r}");
+            // One byte short of the last packet it needs, the prefix is refused, not misread.
+            if r < 3 {
+                assert!(
+                    Codestream::parse_prefix(&bytes[..end - 1])
+                        .unwrap()
+                        .decode_to_resolution(r)
+                        .is_err(),
+                    "{progression:?} R{r}"
+                );
+            }
+        }
+    }
+}
+
 /// The prefix really is a prefix: fetching the planned bytes of the lowest
 /// resolution is far smaller than the stream.
 #[test]
