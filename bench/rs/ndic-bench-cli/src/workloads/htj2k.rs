@@ -204,7 +204,7 @@ fn ht_decode(config: &BenchConfig) -> BenchOutput {
 
 fn precinct_params() -> EncodeParams {
     EncodeParams {
-        precincts: vec![(256, 256)],
+        precincts: vec![[256, 256]],
         ..EncodeParams::default()
     }
 }

@@ -141,20 +141,6 @@ pub fn parse_precinct(s: &str) -> Result<[u32; 2], String> {
     ])
 }
 
-/// `--precincts` sizes as [`EncodeParams::precincts`] takes them. The sizes are checked here
-/// against `levels`, so a refusal names the entry before any image is read; a side that
-/// passes is at most 32768 and fits the `u16`.
-fn encoder_precincts(sizes: &[[u32; 2]], levels: u8) -> anyhow::Result<Vec<(u16, u16)>> {
-    if sizes.is_empty() {
-        bail!("precincts must not be empty; leave it unset for maximal precincts");
-    }
-    precinct_exponents(sizes, levels)?;
-    sizes
-        .iter()
-        .map(|&[w, h]| Ok((u16::try_from(w)?, u16::try_from(h)?)))
-        .collect()
-}
-
 /// The precinct sizes of a `COD` as `--precincts` takes them: `WxH` per resolution, coarsest
 /// first, in samples. `None` for maximal precincts.
 fn precinct_sizes(cod: &ndic_codestream::markers::Cod) -> Option<String> {
@@ -180,10 +166,9 @@ pub fn compress(args: &CompressArgs) -> anyhow::Result<()> {
         (None, None) => None,
         _ => bail!("--raw-size and --raw-dtype must be given together"),
     };
-    let precincts = match &args.precincts {
-        Some(sizes) => encoder_precincts(sizes, args.levels)?,
-        None => Vec::new(),
-    };
+    let precincts = args.precincts.clone().unwrap_or_default();
+    // Checked against `levels` before the image is read, so a refusal names the entry first.
+    precinct_exponents(&precincts, args.levels)?;
     let image = image_io::load(&args.input, raw)?;
     let (cbw, cbh) = parse_wxh(&args.block)?;
     let params = EncodeParams {
@@ -521,7 +506,6 @@ mod tests {
         assert!(refusal(vec![[64, 64], [1, 64]]).contains("applies to resolution 1"));
         // Three levels give four resolutions.
         assert!(refusal(vec![[64, 64]; 5]).contains("precincts has 5 entries"));
-        assert!(refusal(Vec::new()).contains("precincts must not be empty"));
         assert!(!tmp("unwritten.j2c").exists());
     }
 

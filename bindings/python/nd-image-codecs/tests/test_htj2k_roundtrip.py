@@ -359,6 +359,13 @@ def test_precincts_round_trip_through_metadata() -> None:
         assert Htj2k.from_config(configuration).to_dict() == metadata
         assert Htj2k(precincts=precincts).to_dict() == metadata
 
+    # NumPy integers are sizes too, and leave as plain `int`, which JSON can carry.
+    sides = [[np.int32(256), np.int64(256)]]
+    assert json.loads(json.dumps(Htj2kCodec(precincts=sides).to_dict())) == Htj2kCodec(
+        precincts=[[256, 256]]
+    ).to_dict()
+    assert Htj2k(precincts=sides).to_dict() == Htj2k(precincts=[[256, 256]]).to_dict()
+
     # Lists and tuples are the same configuration, and the codec stays hashable: zarr
     # hashes its codecs.
     as_lists = Htj2kCodec(precincts=[[64, 128], [256, 256]])

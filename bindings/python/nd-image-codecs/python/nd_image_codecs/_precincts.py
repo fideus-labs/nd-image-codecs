@@ -13,6 +13,7 @@ pure metadata and must stay importable without either.
 
 from __future__ import annotations
 
+from numbers import Integral
 from typing import Any
 
 #: The largest precinct side, in samples: ``PPx`` and ``PPy`` are four-bit exponents.
@@ -20,8 +21,9 @@ MAX_PRECINCT_SIDE = 1 << 15
 
 
 def _is_int(value: Any) -> bool:
-    # `bool` is an `int` in Python, and `True` is not a precinct side.
-    return isinstance(value, int) and not isinstance(value, bool)
+    # `Integral` takes NumPy integers as well as `int`. `bool` is an `int` in Python, and
+    # `True` is not a precinct side.
+    return isinstance(value, Integral) and not isinstance(value, bool)
 
 
 def check_precincts(

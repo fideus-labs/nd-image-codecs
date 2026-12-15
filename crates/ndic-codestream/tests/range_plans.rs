@@ -24,7 +24,7 @@ fn encode_with_precincts(
     width: usize,
     height: usize,
     levels: u8,
-    precincts: &[(u16, u16)],
+    precincts: &[[u32; 2]],
 ) -> Vec<u8> {
     let samples = gradient(width, height);
     let plane = CoeffPlane::new(&samples, width, height).unwrap();
@@ -75,7 +75,7 @@ fn prefix_decode_equals_downsampled_full_decode() {
 /// prefix of each resolution decodes to what the full stream decodes to at that resolution.
 #[test]
 fn prefix_decode_with_precincts_equals_downsampled_full_decode() {
-    for precincts in [&[(32u16, 32u16)][..], &[(8, 16), (16, 8), (64, 64)]] {
+    for precincts in [&[[32, 32]][..], &[[8, 16], [16, 8], [64, 64]]] {
         let bytes = encode_with_precincts(190, 121, 4, precincts);
         let cs = Codestream::parse(&bytes).unwrap();
         assert_eq!(cs.cod.scod & 1, 1);
@@ -178,7 +178,7 @@ type RegionCase = ((u32, u32, u32, u32), u8, SelectedPrecincts);
 #[test]
 fn region_plan_with_explicit_precincts_selects_intersecting_packets() {
     // 64 x 64 at every resolution: grids 1x1 (32), 1x1 (64), 2x2 (128) and 4x4 (256).
-    let bytes = encode_with_precincts(256, 256, 3, &[(64, 64)]);
+    let bytes = encode_with_precincts(256, 256, 3, &[[64, 64]]);
     let cs = Codestream::parse(&bytes).unwrap();
     let spans = cs.packet_index().unwrap();
     assert_eq!(spans.len(), 1 + 1 + 4 + 16);

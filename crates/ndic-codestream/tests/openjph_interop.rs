@@ -25,23 +25,23 @@ const PROGRESSIONS: [(ProgressionOrder, &str); 5] = [
 ];
 
 /// `(width, height, levels, sizes)`.
-type PrecinctCase = (usize, usize, u8, &'static [(u16, u16)]);
+type PrecinctCase = (usize, usize, u8, &'static [[u32; 2]]);
 
 /// Precinct lists shared by both directions: sizes coarsest resolution first with the last
 /// entry repeated, which is this project's convention and `ojph_compress -precincts`'s alike.
 const PRECINCT_CASES: [PrecinctCase; 6] = [
     // One entry for every resolution, on a plane that is no multiple of it.
-    (100, 70, 3, &[(32, 32)]),
+    (100, 70, 3, &[[32, 32]]),
     // A full per-resolution list.
-    (128, 128, 2, &[(16, 16), (32, 32), (64, 64)]),
+    (128, 128, 2, &[[16, 16], [32, 32], [64, 64]]),
     // A short list whose last entry repeats.
-    (65, 33, 3, &[(4, 4), (8, 8)]),
+    (65, 33, 3, &[[4, 4], [8, 8]]),
     // Non-square.
-    (96, 80, 2, &[(16, 64), (64, 16)]),
+    (96, 80, 2, &[[16, 64], [64, 16]]),
     // Larger than the code-block.
-    (300, 200, 2, &[(128, 128)]),
+    (300, 200, 2, &[[128, 128]]),
     // Size 1 at resolution 0.
-    (6, 5, 1, &[(1, 1), (2, 2)]),
+    (6, 5, 1, &[[1, 1], [2, 2]]),
 ];
 
 fn tools_dir() -> PathBuf {
@@ -151,21 +151,12 @@ fn read_ppm(path: &Path) -> (usize, usize, Vec<Vec<i32>>) {
 }
 
 /// The `ojph_compress -precincts` argument for a list of sizes.
-fn ojph_precincts(sizes: &[(u16, u16)]) -> String {
+fn ojph_precincts(sizes: &[[u32; 2]]) -> String {
     sizes
         .iter()
-        .map(|(w, h)| format!("{{{w},{h}}}"))
+        .map(|[w, h]| format!("{{{w},{h}}}"))
         .collect::<Vec<_>>()
         .join(",")
-}
-
-/// The `COD` exponents this project's rules give a list of sizes.
-fn expected_exponents(sizes: &[(u16, u16)], levels: u8) -> Vec<(u8, u8)> {
-    let sizes: Vec<[u32; 2]> = sizes
-        .iter()
-        .map(|&(w, h)| [u32::from(w), u32::from(h)])
-        .collect();
-    precinct_exponents(&sizes, levels).unwrap()
 }
 
 fn synthetic(w: usize, h: usize, seed: u64, maxval: i64) -> Vec<i32> {
@@ -407,7 +398,7 @@ fn we_decode_ojph_compress_precinct_streams() {
                 assert_eq!(cs.cod.scod & 1, 1, "{what}");
                 assert_eq!(
                     cs.cod.precincts,
-                    expected_exponents(precincts, levels),
+                    precinct_exponents(precincts, levels).unwrap(),
                     "{what}"
                 );
                 assert_eq!(cs.siz.comps.len(), ncomps, "{what}");

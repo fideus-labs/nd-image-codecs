@@ -73,6 +73,18 @@ def test_precincts_accept_tuples_and_emit_lists() -> None:
     assert json.loads(json.dumps(configuration)) == configuration
 
 
+def test_precincts_accept_numpy_integers_and_emit_ints() -> None:
+    np = pytest.importorskip("numpy")
+    configuration = htj2k([32, 256, 256], precincts=[[np.int64(256), np.uint16(128)]])
+    assert configuration["precincts"] == [[256, 128]]
+    assert all(type(side) is int for pair in configuration["precincts"] for side in pair)
+    assert json.loads(json.dumps(configuration)) == configuration
+    # A NumPy float or bool is no more a side than a Python one.
+    for side in (np.float64(256.0), np.bool_(True)):
+        with pytest.raises(ValueError, match="pair of integers"):
+            htj2k([32, 256, 256], precincts=[[side, 256]])
+
+
 def test_precincts_are_unchanged_when_xy_levels_is_lowered() -> None:
     # A 64 x 64 chunk plane gets three levels where five were asked for.
     configuration = htj2k([16, 64, 64], precincts=[[16, 16], [32, 32]])
