@@ -89,17 +89,22 @@ fn dwt53_inv_at(config: &BenchConfig, origin: (usize, usize)) -> BenchOutput {
     let mut buf = coeffs.clone();
     let raw_ns = time_samples(12, || {
         buf.copy_from_slice(&coeffs);
-        if config.simd {
-            ndic_htj2k::dwt::simd::inverse_53_at(&mut buf, origin, w, h, 5).expect("dwt");
-        } else {
-            ndic_htj2k::dwt::inverse_53_at(&mut buf, origin, w, h, 5).expect("dwt");
+        match (config.simd, origin) {
+            (true, _) => ndic_htj2k::dwt::simd::inverse_53_at(&mut buf, origin, w, h, 5),
+            // The SIMD lane's `inverse_53_at` returns into its `inverse_53` at the origin; the
+            // scalar one is a separate reference and does not, so the base's function is
+            // called by name.
+            (false, (0, 0)) => ndic_htj2k::dwt::inverse_53(&mut buf, w, h, 5),
+            (false, _) => ndic_htj2k::dwt::inverse_53_at(&mut buf, origin, w, h, 5),
         }
+        .expect("dwt");
     });
     raw_ns.into()
 }
 
-/// The synthesis of an image anchored at the origin: the path every decode took before a
-/// canvas origin was supported, so the row that shows whether supporting one cost it anything.
+/// The synthesis of an image anchored at the origin: `inverse_53` in both lanes, the path
+/// every decode took before a canvas origin was supported, so the row that shows whether
+/// supporting one cost it anything.
 fn dwt53_inv(config: &BenchConfig) -> BenchOutput {
     dwt53_inv_at(config, (0, 0))
 }

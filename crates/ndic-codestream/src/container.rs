@@ -27,7 +27,10 @@
 //!
 //! `prefix[r]` is the byte count from the plane's first byte that suffices
 //! to decode resolutions `0..=r` (main header + tile-part header + the
-//! leading packets) via [`crate::reader::Codestream::parse_prefix`].
+//! leading packets) via [`crate::reader::Codestream::parse_prefix`]. A
+//! resolution with no sample, which only an image off the origin of the
+//! reference grid can have, has no packet: its prefix is the headers
+//! through the first `SOD`, which decode it to the empty image.
 //!
 //! A plane is a codestream, or in version 2 a [`StoredPlane`] of raw samples when HT coding
 //! would not shrink it. A stored plane's `prefix[r]` is its whole length.
@@ -77,7 +80,8 @@ pub struct PlaneEntry {
     pub len: u32,
     /// `prefix[r]`: bytes from the plane's first byte that decode
     /// resolutions `0..=r`. Length `xy_levels + 1`, non-decreasing,
-    /// `prefix[xy_levels] <= len`.
+    /// `prefix[xy_levels] <= len`. For a resolution with no sample, and so
+    /// no packet, it is the length of the headers.
     pub prefix: Vec<u32>,
 }
 
@@ -95,13 +99,18 @@ impl PlaneEntry {
             message: "codestream exceeds the 4 GiB plane index bound".into(),
         };
         let len = u32::try_from(cs.total_len()).map_err(|_| too_big())?;
+        // `parse_prefix` needs the headers through the first `SOD`, and they are all a
+        // resolution with no packet needs. Every packet ends past them, so at the origin, where
+        // each resolution has a packet, this changes no prefix.
+        let headers = cs.tile_parts.first().map_or(0, |tp| tp.body.start);
+        let headers = u32::try_from(headers).map_err(|_| too_big())?;
         let prefix = (0..=cs.cod.decomps)
             .map(|r| {
                 spans
                     .iter()
                     .filter(|s| s.res <= r)
                     .map(|s| u32::try_from(s.offset + s.len).map_err(|_| too_big()))
-                    .try_fold(0u32, |acc, end| end.map(|e| acc.max(e)))
+                    .try_fold(headers, |acc, end| end.map(|e| acc.max(e)))
             })
             .collect::<Result<_>>()?;
         Ok(Self {

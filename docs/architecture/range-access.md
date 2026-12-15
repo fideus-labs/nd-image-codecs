@@ -76,9 +76,11 @@ A codestream's image can start anywhere on the JPEG 2000 reference grid (see
   resolution by those sizes and never plans one that holds no sample.
 - A resolution that holds no sample has no packet. The empty tile-part an
   encoder writes for it (`ojph_compress -tileparts R`) needs no `PLT` entry,
-  a `region` plan at it has no extent in the empty axis, and
-  `ndic expand --partial` does not take the headers alone for that
-  resolution's prefix.
+  and a `region` plan at it has no extent in the empty axis. Its prefix in
+  the plane index (`PlaneEntry::prefix`) is the headers through the first
+  `SOD`, which decode it to the empty image. `ndic expand --partial` does
+  not count such a resolution as covered, so a prefix of headers alone is
+  refused rather than written out as an empty image.
 
 An index read from a chunk (`RangeIndex::from_chunk_prefix`) describes planes
 at the origin, which is all the writer emits.

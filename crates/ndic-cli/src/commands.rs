@@ -199,17 +199,19 @@ pub fn expand(args: &ExpandArgs) -> anyhow::Result<()> {
         };
         let cs = Codestream::parse_prefix(cs_bytes)?;
         let entry = ndic_codestream::container::PlaneEntry::from_codestream(&cs, 0)?;
-        // A resolution with no sample, as an image off the origin can have, has no packet
-        // and a prefix of 0: the headers alone would "cover" it.
-        let covered = entry
-            .prefix
-            .iter()
-            .rposition(|&p| p > 0 && u64::from(p) <= cs_bytes.len() as u64)
+        // A resolution with no sample, as an image off the origin can have, has no packet:
+        // the headers alone cover it, and a prefix that holds only them covers nothing worth
+        // writing out.
+        let (canvas, levels) = (cs.canvas(), cs.cod.decomps);
+        let covered = (0..=levels)
+            .rev()
+            .find(|&r| {
+                u64::from(entry.prefix[usize::from(r)]) <= cs_bytes.len() as u64
+                    && !canvas.resolution(levels, r).is_empty()
+            })
             .context("the prefix covers no complete resolution")?;
-        let r = args
-            .resolution
-            .map_or(covered, |r| usize::from(r).min(covered));
-        let dec = cs.decode_to_resolution(u8::try_from(r)?)?;
+        let r = args.resolution.map_or(covered, |r| r.min(covered));
+        let dec = cs.decode_to_resolution(r)?;
         (cs, dec)
     } else {
         let cs_bytes = jph::unwrap_codestream(&data)?;

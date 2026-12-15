@@ -349,8 +349,27 @@ fn empty_resolutions_have_no_packet_and_no_extent_in_plans() {
         assert_eq!(region((0, 0, 1, 4), 0), [1, 0]);
         assert_eq!(region((0, 0, 1, 4), 1), [2, 0]);
         assert_eq!(region((0, 0, 1, 4), 2), [4, 1]);
-        // A thumbnail never plans an empty resolution, and its prefix decodes to its size.
+        // Every resolution's index prefix decodes it, the empty ones included: theirs is the
+        // headers through the first `SOD`, which decode to the empty image.
         let index = RangeIndex::from_codestream(&cs).unwrap();
+        let prefix = &index.plane_entry(0).unwrap().prefix;
+        let headers = u32::try_from(cs.tile_parts[0].body.start).unwrap();
+        assert_eq!(prefix[..2], [headers, headers]);
+        assert_eq!(prefix[2], u32::try_from(stream.len() - 2).unwrap());
+        for level in 0..=2u8 {
+            let bytes = &stream[..prefix[usize::from(level)] as usize];
+            let dec = Codestream::parse_prefix(bytes)
+                .and_then(|cs| cs.decode_to_resolution(level))
+                .unwrap_or_else(|e| panic!("L{level}: {e}"));
+            let want = cs.decode_to_resolution(level).unwrap();
+            assert_eq!(
+                (dec.width, dec.height),
+                (want.width, want.height),
+                "L{level}"
+            );
+            assert_eq!(dec.comps, want.comps, "L{level}");
+        }
+        // A thumbnail never plans an empty resolution, and its prefix decodes to its size.
         for max_px in [1, 11, 21] {
             let plan = index.thumbnail(max_px).unwrap();
             assert_eq!(plan.max_res, 2);

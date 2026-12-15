@@ -297,6 +297,7 @@ subsampling, precincts, layers) and says nothing about the origin, so it stays t
 | The tile-grid origin is tested in CI by rewriting the header of a committed fixture | The interop test does not run in CI, and the rewrite is byte-identical to what `ojph_compress -tile_offset` writes (measured). |
 | The writer does not emit a non-zero origin | No test needs it and it is not a few lines. See the plan. |
 | `RangeIndex::region`'s `rect` is relative to the image's first sample | Callers address pixels of the decoded image. At origin 0, plans of a rectangle inside the image stay byte-identical. A rectangle that reaches past the image is now clipped to it (its `decoded_size` is the clipped size), and one that starts outside it is `Error::InvalidArgument`; the base planned both unclipped. |
+| `PlaneEntry::prefix[r]` of a resolution with no sample is the headers through the first `SOD` (review pass 3) | Those bytes parse as a prefix and decode it to the empty image, so "suffices to decode `0..=r`" holds without exception. It was 0 before, which `parse_prefix` refuses. Every packet ends past the headers, so no prefix of a stream at the origin changes. `ndic expand --partial` checks the geometry for a resolution with a sample instead of reading 0 as "none". |
 | OpenJPH-made fixtures are committed | The interop test does not run in CI. Without fixtures CI would not decode a single offset stream. |
 
 ## Issues Encountered
