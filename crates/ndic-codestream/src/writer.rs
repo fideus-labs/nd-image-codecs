@@ -30,10 +30,15 @@ use crate::quant::Quant;
 /// segment within its 16-bit length.
 const PLT_PAYLOAD_MAX: usize = 65_000;
 
+/// The most `PLT` segments one tile-part carries: `Zplt`, which numbers them, is one byte.
+const PLT_SEGMENTS: usize = 256;
+
 /// The most packets one tile-part's `PLT` segments can index: 256 of them (`Zplt` is one
 /// byte), each holding at most 64,999 one-byte entries. [`encode_image`] writes one tile-part,
-/// so with `emit_tlm_plt` it refuses a stream whose [`packet_count`] exceeds this.
-pub const MAX_INDEXED_PACKETS: usize = 256 * (PLT_PAYLOAD_MAX - 1);
+/// so with `emit_tlm_plt` it refuses a stream whose [`packet_count`] exceeds this. A packet of
+/// 128 bytes or more takes a longer entry, so a stream of fewer packets can still need more
+/// segments; [`encode_image_if_indexable`] tells that apart from the other refusals.
+pub const MAX_INDEXED_PACKETS: usize = PLT_SEGMENTS * (PLT_PAYLOAD_MAX - 1);
 
 /// The number of packets [`encode_image`] writes for `components` planes of `width` × `height`
 /// samples under `params`: one per precinct of each resolution and component.
@@ -71,8 +76,9 @@ pub fn packet_count(
 ///
 /// # Errors
 /// [`Error::InvalidArgument`] on inconsistent inputs, including precinct
-/// sizes or a level count [`precinct_exponents`] refuses, and precincts that
-/// give more packets than `PLT` can index when `emit_tlm_plt` is set;
+/// sizes or a level count [`precinct_exponents`] refuses, and, when
+/// `emit_tlm_plt` is set, packet lengths that the `PLT` segments of one
+/// tile-part cannot hold ([`encode_image_if_indexable`] returns `None` instead);
 /// [`Error::Unsupported`] for parameter combinations the writer does not
 /// support (9/7, multiple layers).
 pub fn encode_image(
@@ -97,13 +103,68 @@ pub fn encode_image(
 /// See [`encode_image`]; additionally [`Error::InvalidArgument`] when a
 /// sample falls outside the declared range and [`Error::Unsupported`] when
 /// `bit_depth` exceeds the HT datapath.
-#[allow(clippy::too_many_lines, clippy::similar_names)]
 pub fn encode_image_with_depth(
     comps: &[CoeffPlane<'_>],
     bit_depth: u8,
     signed: bool,
     params: &EncodeParams,
 ) -> Result<Vec<u8>> {
+    if let Some(stream) = encode_within(comps, bit_depth, signed, params, PLT_SEGMENTS)? {
+        return Ok(stream);
+    }
+    let packets = packet_count(comps[0].width, comps[0].height, comps.len(), params)?;
+    Err(unindexable(packets, PLT_SEGMENTS))
+}
+
+/// [`encode_image_with_depth`], except that a stream whose packet lengths the `PLT` segments
+/// of one tile-part cannot hold gives `Ok(None)` instead of [`Error::InvalidArgument`].
+///
+/// That refusal depends on the samples, not only on the parameters: past
+/// [`MAX_INDEXED_PACKETS`] packets it comes before any block is coded, but below it, packets
+/// of 128 bytes or more take entries of two bytes or more, which only coding shows. A caller
+/// with another way to write the plane, as the `htj2k` codec stores it, takes `None` as its
+/// cue. Without `emit_tlm_plt` the result is always `Some`.
+///
+/// # Errors
+/// See [`encode_image_with_depth`], less the refusal of an unindexable stream.
+pub fn encode_image_if_indexable(
+    comps: &[CoeffPlane<'_>],
+    bit_depth: u8,
+    signed: bool,
+    params: &EncodeParams,
+) -> Result<Option<Vec<u8>>> {
+    encode_within(comps, bit_depth, signed, params, PLT_SEGMENTS)
+}
+
+/// The refusal of a stream of `packets` packets whose lengths `segments` `PLT` segments cannot
+/// hold: too many packets for one-byte entries, or longer entries than the segments fit.
+fn unindexable(packets: usize, segments: usize) -> Error {
+    let capacity = segments * (PLT_PAYLOAD_MAX - 1);
+    let message = if packets > capacity {
+        format!(
+            "the precincts give {packets} packets, more than the {capacity} the PLT segments \
+             of one tile-part can index; use larger precincts, or write no PLT index"
+        )
+    } else {
+        format!(
+            "the {packets} packet lengths need more than the {segments} PLT segments of one \
+             tile-part; use larger precincts, or write no PLT index"
+        )
+    };
+    Error::InvalidArgument { message }
+}
+
+/// [`encode_image_if_indexable`] with at most `plt_segments` (1 to 256) `PLT` segments, so that
+/// a test reaches their capacity on a small plane.
+#[allow(clippy::too_many_lines, clippy::similar_names)]
+fn encode_within(
+    comps: &[CoeffPlane<'_>],
+    bit_depth: u8,
+    signed: bool,
+    params: &EncodeParams,
+    plt_segments: usize,
+) -> Result<Option<Vec<u8>>> {
+    debug_assert!((1..=PLT_SEGMENTS).contains(&plt_segments));
     let Some(first) = comps.first() else {
         return Err(Error::InvalidArgument {
             message: "at least one component required".into(),
@@ -203,20 +264,13 @@ pub fn encode_image_with_depth(
         wavelet: 1,
         precincts,
     };
-    if params.emit_tlm_plt {
-        // Every packet takes at least one byte of `PLT`, so small precincts on a large plane can
-        // need more entries than the tile-part's `PLT` segments hold. Counted from the geometry,
-        // so such a stream is refused before any block is coded rather than after.
-        let packets = packet_count(width, height, comps.len(), params)?;
-        if packets > MAX_INDEXED_PACKETS {
-            return Err(Error::InvalidArgument {
-                message: format!(
-                    "the precincts give {packets} packets, more than the {MAX_INDEXED_PACKETS} \
-                     the PLT segments of one tile-part can index; use larger precincts, or \
-                     write no PLT index"
-                ),
-            });
-        }
+    // Every packet takes at least one byte of `PLT`, so small precincts on a large plane can
+    // need more entries than the tile-part's `PLT` segments hold. Counted from the geometry, so
+    // such a stream is turned down before any block is coded rather than after.
+    if params.emit_tlm_plt
+        && packet_count(width, height, comps.len(), params)? > plt_segments * (PLT_PAYLOAD_MAX - 1)
+    {
+        return Ok(None);
     }
 
     let layouts: Vec<ResolutionLayout> = (0..=levels)
@@ -327,13 +381,10 @@ pub fn encode_image_with_depth(
             }
             // Reached only with millions of packets, enough of them 128 bytes or longer that
             // their entries take two bytes or more.
-            zplt = zplt.checked_add(1).ok_or_else(|| Error::InvalidArgument {
-                message: format!(
-                    "the {} packet lengths need more than the 256 PLT segments of one \
-                     tile-part; use larger precincts, or write no PLT index",
-                    packet_lengths.len()
-                ),
-            })?;
+            if usize::from(zplt) + 1 == plt_segments {
+                return Ok(None);
+            }
+            zplt += 1;
         }
     }
     let tile_part_len = 12 + plt.len() + 2 + body_len; // SOT seg + PLT + SOD + body
@@ -418,7 +469,7 @@ pub fn encode_image_with_depth(
         }
     }
     out.extend_from_slice(&markers::EOC.to_be_bytes());
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// One resolution's bands and how its precincts partition them into code-blocks.
@@ -589,4 +640,104 @@ fn code_band(
         }
     }
     Ok(BandBlocks { nx, ny, blocks })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reader::Codestream;
+
+    /// `PLT` capacity is reached by long entries, below the packet bound, with a budget of one
+    /// segment standing in for 256 so the plane stays small. A 508 x 508 plane at one level and
+    /// `[[1, 1], [32, 32]]` has 254 x 254 = 64,516 packets of one sample at resolution 0 and
+    /// 16 x 16 = 256 of 32 x 32 samples at resolution 1: 64,772, within the 64,999 one-byte
+    /// entries of one segment. Noise makes those 256 packets hundreds of bytes long, so their
+    /// entries take two bytes and the 64,772 lengths need 65,028 bytes of a 64,999 payload.
+    #[test]
+    fn plt_capacity_is_reached_by_long_entries_below_the_packet_bound() {
+        let (w, h) = (508, 508);
+        let params = EncodeParams {
+            xy_levels: 1,
+            precincts: vec![[1, 1], [32, 32]],
+            ..EncodeParams::default()
+        };
+        let packets = packet_count(w, h, 1, &params).unwrap();
+        assert_eq!(packets, 254 * 254 + 16 * 16);
+        assert!(packets < PLT_PAYLOAD_MAX - 1);
+
+        // Every packet empty, a one-byte length: one segment holds them all.
+        let zeros = vec![0i32; w * h];
+        let plane = CoeffPlane::new(&zeros, w, h).unwrap();
+        let stream = encode_within(&[plane], 8, true, &params, 1)
+            .unwrap()
+            .unwrap();
+        let spans = Codestream::parse(&stream).unwrap().packet_index().unwrap();
+        assert!(spans.iter().all(|p| p.len == 1));
+
+        let mut state = 0x2545_f491_u32;
+        let noise: Vec<i32> = (0..w * h)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                i32::from((state >> 24) as u8) - 128
+            })
+            .collect();
+        let plane = CoeffPlane::new(&noise, w, h).unwrap();
+        assert!(
+            encode_within(&[plane], 8, true, &params, 1)
+                .unwrap()
+                .is_none()
+        );
+        // Two segments hold the same lengths, split where 256 would split them, so the stream
+        // is the one the public writer gives. Its lengths are the mix the arithmetic assumed.
+        let stream = encode_within(&[plane], 8, true, &params, 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            stream,
+            encode_image_with_depth(&[plane], 8, true, &params).unwrap()
+        );
+        assert_eq!(
+            encode_image_if_indexable(&[plane], 8, true, &params).unwrap(),
+            Some(stream.clone())
+        );
+        let codestream = Codestream::parse(&stream).unwrap();
+        let spans = codestream.packet_index().unwrap();
+        let entry_bytes: usize = spans
+            .iter()
+            .map(|p| p.len.bit_width().div_ceil(7) as usize)
+            .sum();
+        assert_eq!(spans.iter().filter(|p| p.len < 128).count(), 254 * 254);
+        assert_eq!(entry_bytes, 254 * 254 + 2 * 256);
+        assert!(1 + entry_bytes > PLT_PAYLOAD_MAX);
+        assert_eq!(codestream.decode().unwrap().comps[0], noise);
+        // Without the index there is nothing to hold.
+        let unindexed = EncodeParams {
+            emit_tlm_plt: false,
+            ..params
+        };
+        assert!(
+            encode_within(&[plane], 8, true, &unindexed, 1)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// The public writer refuses an unindexable stream as before: by its packet count when that
+    /// shows it, else by the segments its lengths need.
+    #[test]
+    fn unindexable_streams_are_refused_with_their_cause() {
+        let late = unindexable(MAX_INDEXED_PACKETS, PLT_SEGMENTS).to_string();
+        assert_eq!(
+            late,
+            "invalid argument: the 16639744 packet lengths need more than the 256 PLT segments \
+             of one tile-part; use larger precincts, or write no PLT index"
+        );
+        let early = unindexable(MAX_INDEXED_PACKETS + 1, PLT_SEGMENTS).to_string();
+        assert_eq!(
+            early,
+            "invalid argument: the precincts give 16639745 packets, more than the 16639744 the \
+             PLT segments of one tile-part can index; use larger precincts, or write no PLT \
+             index"
+        );
+    }
 }

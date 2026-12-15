@@ -35,4 +35,7 @@ pub use container::{ChunkHeader, PlaneEntry};
 pub use range::{ByteRange, Plan, RangeIndex};
 pub use reader::{Codestream, Decoded, PacketSpan};
 
-pub use writer::{MAX_INDEXED_PACKETS, encode_image, encode_image_with_depth, packet_count};
+pub use writer::{
+    MAX_INDEXED_PACKETS, encode_image, encode_image_if_indexable, encode_image_with_depth,
+    packet_count,
+};
