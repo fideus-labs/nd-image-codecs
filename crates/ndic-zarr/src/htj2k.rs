@@ -1039,6 +1039,26 @@ mod tests {
     }
 
     #[test]
+    fn encode_params_refuses_a_side_too_wide_for_u16_without_validate() {
+        // A caller that skips `validate` must get a refusal, not a side truncated to u16.
+        let config = Htj2kConfig {
+            precincts: Some(vec![[128, 128], [65536, 256]]),
+            ..Htj2kConfig::default()
+        };
+        match config.encode_params() {
+            Err(Error::InvalidArgument { message }) => {
+                assert_eq!(message, "htj2k: precincts side 65536 exceeds 32768");
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+        let config = Htj2kConfig {
+            precincts: Some(vec![[32768, 2]]),
+            ..Htj2kConfig::default()
+        };
+        assert_eq!(config.encode_params().unwrap().precincts, vec![(32768, 2)]);
+    }
+
+    #[test]
     fn invalid_precincts_are_refused_when_the_configuration_is_validated() {
         let refusal = |xy_levels: u8, precincts: &[[u32; 2]]| {
             let config = Htj2kConfig {

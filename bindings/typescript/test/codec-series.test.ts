@@ -219,6 +219,15 @@ describe("codecSeries precincts option", () => {
       [["128", "128"]],
       'precincts[0] = ["128","128"]: each entry must be a [width, height] pair of integers',
     ],
+    // Values JSON.stringify cannot show: the message falls back to String().
+    [
+      [[128n, 128n]],
+      "precincts[0] = 128,128: each entry must be a [width, height] pair of integers",
+    ],
+    [
+      [undefined],
+      "precincts[0] = undefined: each entry must be a [width, height] pair of integers",
+    ],
   ] as [unknown, string][])("refuses a value that is not a list of pairs (%#)", (precincts, message) => {
     expect(() => htj2k([32, 256, 256], { precincts: precincts as [number, number][] })).toThrow(
       new Error(message),
