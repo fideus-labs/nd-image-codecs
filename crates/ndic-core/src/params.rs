@@ -190,6 +190,9 @@ type AllocVec<T> = alloc::vec::Vec<T>;
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(feature = "std"))]
+    use alloc::string::String;
+
     use super::*;
 
     #[test]

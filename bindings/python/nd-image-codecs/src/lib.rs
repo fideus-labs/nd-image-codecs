@@ -9,9 +9,9 @@
 //! Rust `zarrs` codec and the WASM binding — every ecosystem produces
 //! byte-identical chunks.
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBool, PyBytes};
 
 use ndic_core::SampleType;
 use ndic_zarr::htj2k::{Htj2kConfig, decode_chunk, encode_chunk};
@@ -37,6 +37,24 @@ fn sample_type(dtype: &str) -> PyResult<SampleType> {
     }
 }
 
+/// One side of a `precincts` pair: an integer that is not a `bool`.
+///
+/// `bool` is an `int` in Python, and pyo3 extracts `True` as 1, which is a valid side at
+/// resolution 0. The codec classes and the builder refuse a boolean side in Python; this refuses
+/// it here too, with the `TypeError` pyo3 gives any other side that is not an integer.
+struct PrecinctSide(u32);
+
+impl<'py> FromPyObject<'py> for PrecinctSide {
+    fn extract_bound(side: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if side.is_instance_of::<PyBool>() {
+            return Err(PyTypeError::new_err(
+                "a precinct side must be an integer, not a bool",
+            ));
+        }
+        side.extract().map(Self)
+    }
+}
+
 /// Encodes a chunk (native-endian elements, C order, trailing dims `(y, x)`)
 /// into the `htj2k` container `[header | plane index | codestreams…]`.
 ///
@@ -57,16 +75,16 @@ fn htj2k_encode<'py>(
     reversible: bool,
     progression: &str,
     index: bool,
-    // `[u32; 2]`, not a tuple: pyo3 extracts an array from any sequence of two, so the
+    // An array, not a tuple: pyo3 extracts an array from any sequence of two, so the
     // lists a JSON configuration holds and the tuples the codec class stores both arrive.
-    precincts: Option<Vec<[u32; 2]>>,
+    precincts: Option<Vec<[PrecinctSide; 2]>>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let config = Htj2kConfig {
         xy_levels,
         reversible,
         progression: progression.to_owned(),
         index,
-        precincts,
+        precincts: precincts.map(|pairs| pairs.into_iter().map(|[w, h]| [w.0, h.0]).collect()),
     };
     let sample_type = sample_type(dtype)?;
     // Release the GIL for the CPU-bound encode: the zarr codec calls this

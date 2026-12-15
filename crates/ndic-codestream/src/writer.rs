@@ -406,7 +406,9 @@ fn encode_within(
     let h32 = u32::try_from(height).map_err(|_| Error::InvalidArgument {
         message: "height exceeds u32".into(),
     })?;
-    let mut out = Vec::with_capacity(tile_part_len + 128);
+    // Room for the main header, whose length depends on the components, the levels and the
+    // precincts; the tile-part is reserved once the header is written, so it never regrows.
+    let mut out = Vec::with_capacity(256);
     out.extend_from_slice(&markers::SOC.to_be_bytes());
     let siz = Siz {
         rsiz: 0x4000,
@@ -446,6 +448,8 @@ fn encode_within(
     }
 
     // ---- tile-part ----------------------------------------------------
+    // Exact: the tile-part's `Psot` bytes and `EOC` are all that follow.
+    out.reserve_exact(tile_part_len + 2);
     push_segment(
         &mut out,
         markers::SOT,
@@ -730,6 +734,51 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    /// The tile-part is reserved after the main header, so the capacity is the stream's length:
+    /// the last bytes neither make the buffer regrow nor leave it slack. With a fixed 128 bytes
+    /// kept for the header and `EOC`, five levels (139 bytes outside `Psot`), three components
+    /// (130) or a precinct list at one level (129) made the final `EOC` double the buffer,
+    /// copying the whole stream.
+    #[test]
+    fn the_output_never_regrows_whatever_the_main_header_takes() {
+        let (width, height) = (64, 64);
+        #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+        let samples: Vec<i32> = (0..width * height)
+            .map(|i| ((i * 7919) % 65536) as i32)
+            .collect();
+        let plane = CoeffPlane {
+            samples: &samples,
+            width,
+            height,
+        };
+        for comps in [1, 3] {
+            for xy_levels in [0, 1, 5] {
+                for precincts in [vec![], vec![[256, 256]], vec![[2, 2], [4, 4], [8, 8]]] {
+                    if precincts.len() > usize::from(xy_levels) + 1 {
+                        continue;
+                    }
+                    for emit_tlm_plt in [true, false] {
+                        let params = EncodeParams {
+                            xy_levels,
+                            precincts: precincts.clone(),
+                            emit_tlm_plt,
+                            ..EncodeParams::default()
+                        };
+                        let out =
+                            encode_image(&vec![plane; comps], SampleType::U16, &params).unwrap();
+                        assert!(out.len() > 256, "the stream outgrows the header's room");
+                        assert_eq!(
+                            out.capacity(),
+                            out.len(),
+                            "{comps} components, {xy_levels} levels, precincts {precincts:?}, \
+                             TLM/PLT {emit_tlm_plt}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The public writer refuses an unindexable stream as before: by its packet count when that
