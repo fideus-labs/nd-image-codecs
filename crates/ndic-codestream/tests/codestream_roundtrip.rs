@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use ndic_codestream::{Codestream, encode_image};
-use ndic_core::{CoeffPlane, EncodeParams, Error, ProgressionOrder, SampleType};
+use ndic_core::{CodeBlockStyle, CoeffPlane, EncodeParams, Error, ProgressionOrder, SampleType};
 use proptest::prelude::*;
 
 const PROGRESSIONS: [ProgressionOrder; 5] = [
@@ -189,19 +189,36 @@ fn planes_wider_than_a_precinct_roundtrip() {
     }
 }
 
-/// Encodes `ncomps` planes with explicit precincts, then checks what `COD` declares, that the
-/// packet index holds one packet per precinct per component, and that the stream decodes to
-/// its input.
-fn precinct_roundtrip(
-    width: usize,
-    height: usize,
+/// The parameters of a precinct test: `levels`, `precincts` and `progression`, with the
+/// default code-block (64 x 64, not vertically causal).
+fn precinct_params(
     levels: u8,
     precincts: &[[u32; 2]],
     progression: ProgressionOrder,
+) -> EncodeParams {
+    EncodeParams {
+        xy_levels: levels,
+        precincts: precincts.to_vec(),
+        progression,
+        ..EncodeParams::default()
+    }
+}
+
+/// Encodes `ncomps` planes with `params`, whose `precincts` must be explicit, then checks what
+/// `COD` declares, that the packet index holds one packet per precinct per component, and that
+/// the stream decodes to its input.
+fn precinct_roundtrip(
+    width: usize,
+    height: usize,
+    params: &EncodeParams,
     ncomps: usize,
     seed: u64,
 ) {
-    let what = format!("{width}x{height} L{levels} {precincts:?} {progression:?} x{ncomps}");
+    let (levels, precincts) = (params.xy_levels, params.precincts.as_slice());
+    let what = format!(
+        "{width}x{height} L{levels} {precincts:?} {:?} block {:?} causal {} x{ncomps}",
+        params.progression, params.code_block, params.cbstyle.vertically_causal
+    );
     let planes_data: Vec<Vec<i32>> = (0..ncomps as u64)
         .map(|c| synthetic(width, height, seed + c, SampleType::U16))
         .collect();
@@ -209,18 +226,25 @@ fn precinct_roundtrip(
         .iter()
         .map(|d| CoeffPlane::new(d, width, height).unwrap())
         .collect();
-    let params = EncodeParams {
-        xy_levels: levels,
-        precincts: precincts.to_vec(),
-        progression,
-        ..EncodeParams::default()
-    };
-    let stream = encode_image(&planes, SampleType::U16, &params)
+    let stream = encode_image(&planes, SampleType::U16, params)
         .unwrap_or_else(|e| panic!("encode {what}: {e}"));
     let cs = Codestream::parse(&stream).unwrap_or_else(|e| panic!("parse {what}: {e}"));
 
-    // `COD`: `Scod` bit 0, and one exponent pair per resolution. Entry `i` is resolution `i`,
-    // and the last entry repeats for the resolutions the list does not reach.
+    // `COD`: the code-block and its style, as given, so a stream coded with the defaults would
+    // not pass for one coded with the block under test.
+    let (cbw, cbh) = params.code_block;
+    assert_eq!(
+        cs.cod.cb_size(),
+        (usize::from(cbw), usize::from(cbh)),
+        "{what}: COD code-block"
+    );
+    assert_eq!(
+        cs.cod.stripe_causal(),
+        params.cbstyle.vertically_causal,
+        "{what}: COD vertically causal"
+    );
+    // `Scod` bit 0, and one exponent pair per resolution. Entry `i` is resolution `i`, and the
+    // last entry repeats for the resolutions the list does not reach.
     assert_eq!(cs.cod.scod & 1, 1, "{what}: Scod bit 0");
     let sizes: Vec<[u32; 2]> = (0..=usize::from(levels))
         .map(|r| precincts[r.min(precincts.len() - 1)])
@@ -303,17 +327,14 @@ fn explicit_precincts_roundtrip_under_every_progression() {
     for &(width, height, levels, precincts, packets) in cases {
         for progression in PROGRESSIONS {
             for ncomps in [1, 2] {
-                precinct_roundtrip(width, height, levels, precincts, progression, ncomps, 31);
+                let params = precinct_params(levels, precincts, progression);
+                precinct_roundtrip(width, height, &params, ncomps, 31);
             }
         }
         // The hand-counted packet total, against the count the helper derives.
         let planes_data = synthetic(width, height, 31, SampleType::U16);
         let plane = CoeffPlane::new(&planes_data, width, height).unwrap();
-        let params = EncodeParams {
-            xy_levels: levels,
-            precincts: precincts.to_vec(),
-            ..EncodeParams::default()
-        };
+        let params = precinct_params(levels, precincts, ProgressionOrder::Rpcl);
         let stream = encode_image(&[plane], SampleType::U16, &params).unwrap();
         let cs = Codestream::parse(&stream).unwrap();
         assert_eq!(
@@ -321,6 +342,48 @@ fn explicit_precincts_roundtrip_under_every_progression() {
             packets,
             "{width}x{height} L{levels} {precincts:?}"
         );
+    }
+}
+
+/// `(width, height, levels, precincts, code-block)`.
+type BlockCase = (usize, usize, u8, &'static [[u32; 2]], (u16, u16));
+
+#[test]
+fn explicit_precincts_roundtrip_with_other_code_blocks() {
+    // Each resolution's block is the nominal one capped, per axis, at the precinct in band
+    // coordinates: the precinct itself at resolution 0 and half of it above. A non-square block
+    // is capped on one axis and not the other even by a square precinct, and a small block may
+    // not be capped at all; with the 64 x 64 default only the precinct's shape decides.
+    let cases: &[BlockCase] = &[
+        // Capped in height only: 4x16 at resolution 0, then 4x8.
+        (100, 70, 3, &[[16, 16]], (4, 1024)),
+        // Capped in width only: 16x4 at resolution 0, then 32x4.
+        (96, 80, 2, &[[16, 64], [64, 16]], (1024, 4)),
+        // Capped in height only, to 64 at resolution 0 and to 32 above; the width stays 32.
+        (300, 200, 2, &[[128, 64]], (32, 128)),
+        // Width capped to 4 at resolution 0 and to 2 above, the height of 8 never.
+        (65, 33, 3, &[[4, 64]], (16, 8)),
+        // Never capped: several 4x4 blocks in every precinct.
+        (100, 70, 3, &[[32, 32]], (4, 4)),
+        // Single-sample blocks at both resolutions, whatever the nominal size.
+        (6, 5, 1, &[[1, 1], [2, 2]], (8, 16)),
+    ];
+    for &(width, height, levels, precincts, code_block) in cases {
+        for progression in PROGRESSIONS {
+            for vertically_causal in [false, true] {
+                for ncomps in [1, 2] {
+                    let params = EncodeParams {
+                        code_block,
+                        cbstyle: CodeBlockStyle {
+                            vertically_causal,
+                            ..CodeBlockStyle::default()
+                        },
+                        ..precinct_params(levels, precincts, progression)
+                    };
+                    precinct_roundtrip(width, height, &params, ncomps, 31);
+                }
+            }
+        }
     }
 }
 
@@ -491,6 +554,11 @@ proptest! {
         entries in 1usize..=5,
         progression in 0usize..5,
         ncomps in 1usize..=2,
+        // Square and non-square, capped by small precincts on both axes, one or none.
+        code_block in prop::sample::select(vec![
+            (64u16, 64u16), (4, 4), (4, 1024), (1024, 4), (32, 128), (8, 16),
+        ]),
+        vertically_causal in any::<bool>(),
         seed in any::<u64>(),
     ) {
         let resolutions = usize::from(levels) + 1;
@@ -504,14 +572,14 @@ proptest! {
                 [1u32 << x.max(min), 1u32 << y.max(min)]
             })
             .collect();
-        precinct_roundtrip(
-            width,
-            height,
-            levels,
-            &precincts,
-            PROGRESSIONS[progression],
-            ncomps,
-            seed,
-        );
+        let params = EncodeParams {
+            code_block,
+            cbstyle: CodeBlockStyle {
+                vertically_causal,
+                ..CodeBlockStyle::default()
+            },
+            ..precinct_params(levels, &precincts, PROGRESSIONS[progression])
+        };
+        precinct_roundtrip(width, height, &params, ncomps, seed);
     }
 }
