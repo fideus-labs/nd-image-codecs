@@ -530,6 +530,33 @@ def test_the_native_encoder_refuses_invalid_precincts_too() -> None:
 
 
 @needs_native
+@pytest.mark.parametrize(
+    ("precincts", "reason"),
+    [
+        ([[True, 8], [8, 8]], "a precinct side must be an integer, not a bool"),
+        (((8, 8), (8, False)), "a precinct side must be an integer, not a bool"),
+        ([[np.True_, 8], [8, 8]], "cannot be interpreted as an integer"),
+    ],
+)
+def test_the_native_encoder_refuses_a_bool_side(precincts: object, reason: str) -> None:
+    """``bool`` is an ``int`` in Python, but ``True`` is not a precinct side of 1.
+
+    The codec classes and the builder refuse it in Python; the native function, which
+    ``nd_image_codecs`` documents for direct use, refuses it with the ``TypeError`` it gives
+    any side that is not an integer. ``[[1, 8], [8, 8]]`` is valid at one level, so the first
+    case would encode if ``True`` were taken as 1.
+    """
+    data = np.zeros((64, 64), dtype=np.uint16).tobytes()
+    with pytest.raises(TypeError, match=rf"^argument 'precincts': .*{reason}"):
+        _native.htj2k_encode(data, [64, 64], "uint16", xy_levels=1, precincts=precincts)
+    assert _native.htj2k_encode(data, [64, 64], "uint16", xy_levels=1, precincts=[[1, 8], [8, 8]])
+    # NumPy integers are integers, not booleans.
+    assert _native.htj2k_encode(
+        data, [64, 64], "uint16", xy_levels=1, precincts=[[np.uint16(1), 8], [8, np.int64(8)]]
+    ) == _native.htj2k_encode(data, [64, 64], "uint16", xy_levels=1, precincts=[[1, 8], [8, 8]])
+
+
+@needs_native
 def test_float_dtypes_are_refused_with_guidance() -> None:
     import zarr.core.dtype as zdt
 
