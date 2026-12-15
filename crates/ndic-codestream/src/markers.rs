@@ -28,6 +28,8 @@ pub const COM: u16 = 0xFF64;
 pub const TLM: u16 = 0xFF55;
 /// Packet lengths, tile-part header.
 pub const PLT: u16 = 0xFF58;
+/// Progression order change, main or tile-part header (read only to refuse it).
+pub const POC: u16 = 0xFF5F;
 /// Packed packet headers, main header (read only to refuse them).
 pub const PPM: u16 = 0xFF60;
 /// Packed packet headers, tile-part header (read only to refuse them).

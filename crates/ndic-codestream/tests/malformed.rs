@@ -448,3 +448,91 @@ fn packed_packet_headers_are_unsupported() {
         }
     }
 }
+
+/// Inserts a `POC` segment that reorders `stream`'s packets: resolution 0 under RPCL, then
+/// resolution 1 under RPCL, one component and one layer. It goes at the end of the main header
+/// (`tile_part == false`) or into the tile-part header (`tile_part == true`, with `Psot` and
+/// `TLM` patched to match).
+fn insert_poc(stream: &[u8], tile_part: bool) -> Vec<u8> {
+    let cs = Codestream::parse(stream).unwrap();
+    let [tp] = cs.tile_parts.as_slice() else {
+        panic!("one tile-part expected");
+    };
+    // `POC`: `Lpoc`, then per change `RSpoc CSpoc LYEpoc(2) REpoc CEpoc Ppoc` (Csiz < 257).
+    let poc = [
+        0xFF, 0x5F, 0x00, 0x10, //
+        0, 0, 0, 1, 1, 1, 2, // RPCL over resolution 0
+        1, 0, 0, 1, 2, 1, 2, // RPCL over resolution 1
+    ];
+    let at = if tile_part {
+        tp.body.start - 2 // ahead of `SOD`
+    } else {
+        cs.first_tile_offset
+    };
+    let mut out = [&stream[..at], &poc[..], &stream[at..]].concat();
+    if tile_part {
+        let sot = tp.offset;
+        let psot = u32::from_be_bytes(out[sot + 6..sot + 10].try_into().unwrap());
+        let psot = psot + poc.len() as u32;
+        out[sot + 6..sot + 10].copy_from_slice(&psot.to_be_bytes());
+        // `TLM`: marker, `Ltlm`, `Ztlm`, `Stlm`, then one entry of `ST` + `SP` bytes.
+        let tlm = out[..cs.first_tile_offset]
+            .windows(2)
+            .position(|w| w == [0xFF, 0x55])
+            .unwrap();
+        let stlm = out[tlm + 5];
+        let st = usize::from((stlm >> 4) & 3);
+        let entry = tlm + 6 + st;
+        if stlm & 0x40 == 0 {
+            out[entry..entry + 2].copy_from_slice(&(psot as u16).to_be_bytes());
+        } else {
+            out[entry..entry + 4].copy_from_slice(&psot.to_be_bytes());
+        }
+    }
+    out
+}
+
+/// A progression order change (`POC`) is a conforming Part 1 syntax that reorders the packets
+/// against the order `COD` names. The reader visits packets in `COD`'s order only, so a stream
+/// carrying one, in the main header or a tile-part header, is refused as unsupported by the
+/// index, the plans and the decoder, rather than mapped to the wrong precincts. On PCRL with
+/// several precincts per resolution, the order a `POC` to RPCL gives differs from `COD`'s:
+/// decoded under `COD`'s, the marked samples below land elsewhere. Its headers still parse,
+/// so `ndic inspect` can show them.
+#[test]
+fn progression_order_changes_are_unsupported() {
+    use ndic_codestream::RangeIndex;
+    let mut samples = vec![128i32; 64 * 64];
+    for k in 0..4 {
+        samples[64 + k * 16 + 1] = 129; // one marked sample in each 16 x 16 precinct of row 0
+    }
+    let plane = CoeffPlane::new(&samples, 64, 64).unwrap();
+    let params = EncodeParams {
+        xy_levels: 1,
+        precincts: vec![[16, 16]],
+        progression: ndic_core::ProgressionOrder::Pcrl,
+        ..EncodeParams::default()
+    };
+    let stream = encode_image(&[plane], SampleType::U8, &params).expect("encode");
+    for tile_part in [false, true] {
+        let reordered = insert_poc(&stream, tile_part);
+        let cs = Codestream::parse(&reordered).expect("a POC stream parses");
+        for message in [
+            cs.packet_index().unwrap_err().to_string(),
+            RangeIndex::region(&cs, (0, 0, 8, 8), 0)
+                .unwrap_err()
+                .to_string(),
+            cs.decode().unwrap_err().to_string(),
+            Codestream::parse_prefix(&reordered)
+                .unwrap()
+                .decode_to_resolution(0)
+                .unwrap_err()
+                .to_string(),
+        ] {
+            assert_eq!(
+                message, "unsupported: progression order changes (POC)",
+                "tile_part {tile_part}"
+            );
+        }
+    }
+}
