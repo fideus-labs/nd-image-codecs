@@ -2,6 +2,22 @@
 
 ### 💥 Breaking Changes
 
+- **codestream**: `ndic_codestream::geometry` works on the JPEG 2000 reference grid
+
+  `bands_of_resolution`, `precinct_grid` and `packet_sequence` take a `Canvas`,
+  the image area `[XOsiz, Xsiz) x [YOsiz, Ysiz)`, instead of a width and a
+  height, because every extent below the image is a `ceil` or a `floor` of an
+  absolute coordinate and a width cannot carry it. `precinct_grid` returns a
+  `PrecinctGrid` with the index of the first precinct a resolution touches and
+  the counts, `packet_sequence` no longer takes a grid closure,
+  `precinct_block_range` takes the `Band` and the precinct's absolute index,
+  and `Band` has two new public fields, `tbx0` and `tby0`. Migration:
+  `Canvas::at_origin(width, height)` gives the old behaviour, and
+  `PrecinctGrid::nx` and `ny` are the two counts `precinct_grid` returned.
+  `RangeIndex::dims` of a bare codestream is now the image size, which differs
+  from `Xsiz` by `Ysiz` only for a stream the reader used to refuse. Encoded
+  bytes and the plans of a stream at the origin do not change.
+
 - **zarr**: report `htj2k` samples that do not fit the data type as `Error::InvalidArgument`
 
   `ndic_zarr::htj2k::decode_chunk` and `narrow_samples` returned
@@ -21,6 +37,26 @@
   `Error::InvalidArgument` instead. The zarrs codec and the Python and
   TypeScript bindings only stringify the error, so for them the message is all
   that changes.
+
+### ✨ Features
+
+- **codestream**: decode single-tile codestreams at a non-zero canvas origin
+
+  The reader refused any codestream whose `SIZ` image origin or tile-grid
+  origin was not zero. It now decodes one tile at any image origin and any
+  tile-grid origin `SIZ` allows, bit-exactly as OpenJPH does, at full and
+  reduced resolution and through the `TLM`/`PLT` index and the thumbnail and
+  region plans. A `RangeIndex::region` rectangle is relative to the image's
+  first sample, and `ndic inspect` prints the origins when either is not zero.
+  Several tiles are still `Error::Unsupported`. The writer encodes at the
+  origin only. See
+  [Decoding scope and the canvas origin](docs/architecture/codestream.md#decoding-scope-and-the-canvas-origin).
+- **htj2k**: 5/3 transform at an arbitrary canvas origin
+
+  `dwt::forward_53_at` and `dwt::inverse_53_at`, and `dwt::simd::inverse_53_at`
+  in the SIMD lane, transform a plane whose first sample is anywhere on the
+  reference grid: the low band is the samples at even coordinates. The
+  per-ISA row kernels are unchanged.
 
 ### 📦 Build
 

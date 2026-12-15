@@ -53,6 +53,28 @@ workflow sets no `RUSTFLAGS`, so the published WASM bundle has `simd128`. CI's
 `typescript` job inherits the workflow's `RUSTFLAGS` and builds without it.
 NEON is a first-class lane here; in OpenJPH it is still a placeholder.
 
+### Canvas origin
+
+A decoded image need not start at (0, 0) of the JPEG 2000 reference grid, and
+the 5/3 kernel splits by **absolute coordinate**: the samples at even
+coordinates are the low band, wherever the region starts (T.800 Annex F). For
+a region `[a, b)` that gives `ceil(b / 2) - ceil(a / 2)` low and
+`floor(b / 2) - floor(a / 2)` high samples, and the next level starts at
+`ceil(a / 2)`. So a line that starts at an odd coordinate starts with a
+high-pass sample and has one more high than low sample when its length is odd,
+and the parity can differ per axis and from level to level. A single sample at
+an odd coordinate is doubled by the analysis and halved by the synthesis. The
+Mallat layout does not move: the low part still comes first.
+
+`forward_53_at` and `inverse_53_at` in
+[`dwt/mod.rs`](https://github.com/fideus-labs/nd-image-codecs/blob/main/crates/ndic-htj2k/src/dwt/mod.rs)
+take the region's origin and are the scalar reference. The SIMD lane has
+`inverse_53_at`, which is what the decoder calls; the encoder only writes
+images at the origin and keeps `forward_53`. The row kernels do not depend on
+parity: parity decides which rows and which bands they are handed. So the
+per-ISA modules are the same code at any origin, and an origin of (0, 0) runs
+the functions it always ran. The 9/7 kernel is implemented at the origin only.
+
 The plane codec is intentionally **2D only**. All depth/time/channel
 decorrelation happens upstream in `nd_lift`, keeping the `htj2k` codestream pure
 Part 1 / Part 15 with no Part 2 machinery.
@@ -69,7 +91,9 @@ checked by proptest with extreme-value inputs.
 
 - Analytic vectors: known signals (impulse, ramp, DC) against closed-form
   subband values.
-- Round-trip identity on 5/3 for random planes (proptest).
+- Round-trip identity on 5/3 for random planes (proptest), at the origin and
+  at any canvas origin, and the SIMD-lane synthesis against the scalar one at
+  origins of every parity.
 - 9/7 float-vs-fixed-point divergence bounded and asserted.
 - Cross-check against OpenJPH output on shared inputs (differential lane in the
   bench suite, see [benchmarking](../development/benchmarking.md)).

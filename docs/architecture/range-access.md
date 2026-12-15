@@ -57,6 +57,24 @@ The `ndic index` CLI subcommand prints these plans so any HTTP client (or a
 viewer's service worker) can execute them without linking nd-image-codecs's
 decoder; the `ndic thumbnail` subcommand executes one directly.
 
+## Images at a canvas origin
+
+A codestream's image can start anywhere on the JPEG 2000 reference grid (see
+[decoding scope and the canvas origin](./codestream.md#decoding-scope-and-the-canvas-origin)).
+`RangeIndex::from_codestream` plans for such a stream as it is laid out:
+
+- `dims()` is the size of the image and `origin()` is `(XOsiz, YOsiz)`.
+- The `rect` of `RangeIndex::region` is **relative to the image's first
+  sample**, as a viewer addresses pixels. The plan puts it on the reference
+  grid itself, where the precincts are.
+- The size a thumbnail decodes to follows the grid: resolution `r` of `N`
+  levels is `ceil(x1 / 2^(N-r)) - ceil(x0 / 2^(N-r))` samples wide, which can
+  differ by one from halving the width. `thumbnail(max_px)` picks its
+  resolution by those sizes and never plans one that holds no sample.
+
+An index read from a chunk (`RangeIndex::from_chunk_prefix`) describes planes
+at the origin, which is all the writer emits.
+
 ## 3D thumbnails and the nd_lift low-pass
 
 With `nd_lift` decorrelating z (and grouped t), each group's **low-pass band**

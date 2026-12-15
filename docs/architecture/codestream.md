@@ -74,6 +74,53 @@ plane** of raw little-endian samples, and the chunk declares container
 version 2. Its thumbnails are synthesized with the forward 5/3 transform, so
 they match what its codestream would have decoded.
 
+## Decoding scope and the canvas origin
+
+JPEG 2000 places an image on a **reference grid**. `SIZ` gives the image area
+as `[XOsiz, Xsiz) x [YOsiz, Ysiz)`, and the first sample need not be at
+(0, 0). The reader decodes an image wherever it starts, bit-exactly as OpenJPH
+does:
+
+| `SIZ` | Reader |
+| --- | --- |
+| One tile, image origin anywhere | Decoded |
+| One tile, tile-grid origin anywhere `SIZ` allows (`XTOsiz <= XOsiz`, `YTOsiz <= YOsiz`) | Decoded. With one tile, the tile-grid origin and the tile size enter no formula |
+| Several tiles | `Error::Unsupported` ([issue 37](https://github.com/fideus-labs/nd-image-codecs/issues/37)) |
+| Tile-grid origin past the image origin | `Error::Codestream`: not a valid `SIZ` |
+
+An origin is not a translation of the samples. It changes the coefficients
+themselves, because everything below the image is defined by absolute
+coordinates on the grid (T.800 Annex B):
+
+- Resolution `r` of `N` levels is `[ceil(x0 / 2^(N-r)), ceil(x1 / 2^(N-r)))`,
+  which is not the image width halved `N - r` times. A 1x21 image at (5, 0)
+  with two levels has resolutions of 0x6 and 0x11 samples: a resolution **can
+  be empty**, and decoding it returns planes of no sample.
+- A low-pass sample is one at an **even coordinate**, so the low band of
+  `[a, b)` is `[ceil(a / 2), ceil(b / 2))` and the high band
+  `[floor(a / 2), floor(b / 2))`. A region that starts at an odd coordinate
+  starts with a high-pass sample (see
+  [the in-plane wavelet](./wavelet-transform.md)).
+- Code-blocks and precincts are cells of partitions **anchored at coordinate
+  0** of the band and of the resolution, not at their first sample. The first
+  row and column of cells are partial, a precinct can hold no code-block of a
+  band, and the first precinct a resolution touches need not be precinct 0.
+- The position-major orders, PCRL and CPRL, visit a precinct at its corner on
+  the reference grid, clamped to the image origin.
+
+[`geometry.rs`](https://github.com/fideus-labs/nd-image-codecs/blob/main/crates/ndic-codestream/src/geometry.rs)
+holds these rules as functions of a `Canvas`, the image area on the reference
+grid, and both the reader and the writer take every extent from it. The
+writer always emits an image at the origin, with the tile grid at (0, 0) too.
+
+`Decoded::width` and `Decoded::height` are the size of the image, `Xsiz - XOsiz`
+by `Ysiz - YOsiz` at full resolution. The origin is `Codestream::canvas()`.
+
+What the reader refuses, each with `Error::Unsupported`: several tiles,
+component subsampling, the legacy J2K-1 block coder, irreversible (9/7)
+streams, more than one quality layer, and PCRL or CPRL with explicit precinct
+sizes.
+
 ## Reader design
 
 The reader is a pull parser over any `Read + Seek` (or async range-fetch)
