@@ -187,7 +187,23 @@ pub fn compress(args: &CompressArgs) -> anyhow::Result<()> {
         .iter()
         .map(|c| CoeffPlane::new(c, image.width, image.height))
         .collect::<Result<_, _>>()?;
-    let stream = ndic_codestream::encode_image(&planes, image.dtype, &params)?;
+    // `compress` always writes the PLT index, so of the library's two remedies for a stream
+    // that index cannot hold, only larger precincts apply here.
+    let Some(stream) = ndic_codestream::encode_image_if_indexable(
+        &planes,
+        image.dtype.bit_depth(),
+        image.dtype.is_signed(),
+        &params,
+    )?
+    else {
+        let packets =
+            ndic_codestream::packet_count(image.width, image.height, planes.len(), &params)?;
+        bail!(
+            "the {packets} packets these precincts give are more, or longer, than the PLT index \
+             of one tile-part can hold, and ndic compress always writes that index; use larger \
+             precincts"
+        );
+    };
 
     let boxed = args
         .output
@@ -519,6 +535,33 @@ mod tests {
             assert!(message.contains(level_bound), "{message}");
         }
         assert!(!tmp("unwritten.j2c").exists());
+    }
+
+    /// `compress` always writes the `PLT` index, so a stream that index cannot hold is refused
+    /// with larger precincts as the only remedy, not the library's `emit_tlm_plt`.
+    #[test]
+    fn an_unindexable_stream_names_only_larger_precincts() {
+        // 4080 x 4080 one-sample precincts: 16,646,400 packets, past the 16,639,744 one
+        // tile-part's `PLT` segments index, so the refusal comes before any block is coded.
+        let side = 4080usize;
+        assert!(side * side > ndic_codestream::MAX_INDEXED_PACKETS);
+        let src = tmp("unindexable.raw");
+        let j2c = tmp("unindexable.j2c");
+        std::fs::write(&src, vec![0u8; side * side]).unwrap();
+        let mut args = compress_args(&src, &j2c);
+        args.levels = 0;
+        args.precincts = Some(vec![[1, 1]]);
+        args.raw_size = Some(format!("{side}x{side}"));
+        args.raw_dtype = Some(DtypeArg::U8);
+        let message = format!("{:#}", compress(&args).expect_err("must be refused"));
+        assert_eq!(
+            message,
+            "the 16646400 packets these precincts give are more, or longer, than the PLT index \
+             of one tile-part can hold, and ndic compress always writes that index; use larger \
+             precincts"
+        );
+        assert!(!j2c.exists());
+        std::fs::remove_file(&src).unwrap();
     }
 
     #[test]
