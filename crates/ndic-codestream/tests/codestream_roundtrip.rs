@@ -196,7 +196,7 @@ fn precinct_roundtrip(
     width: usize,
     height: usize,
     levels: u8,
-    precincts: &[(u16, u16)],
+    precincts: &[[u32; 2]],
     progression: ProgressionOrder,
     ncomps: usize,
     seed: u64,
@@ -222,22 +222,22 @@ fn precinct_roundtrip(
     // `COD`: `Scod` bit 0, and one exponent pair per resolution. Entry `i` is resolution `i`,
     // and the last entry repeats for the resolutions the list does not reach.
     assert_eq!(cs.cod.scod & 1, 1, "{what}: Scod bit 0");
-    let sizes: Vec<(u16, u16)> = (0..=usize::from(levels))
+    let sizes: Vec<[u32; 2]> = (0..=usize::from(levels))
         .map(|r| precincts[r.min(precincts.len() - 1)])
         .collect();
     let exponents: Vec<(u8, u8)> = sizes
         .iter()
-        .map(|&(w, h)| (w.trailing_zeros() as u8, h.trailing_zeros() as u8))
+        .map(|&[w, h]| (w.trailing_zeros() as u8, h.trailing_zeros() as u8))
         .collect();
     assert_eq!(cs.cod.precincts, exponents, "{what}: COD exponents");
 
     // The index: every precinct of every resolution, once per component.
     let mut expected = BTreeSet::new();
-    for (r, &(pw, ph)) in sizes.iter().enumerate() {
+    for (r, &[pw, ph]) in sizes.iter().enumerate() {
         let scale = 1usize << (usize::from(levels) - r);
         let (rw, rh) = (width.div_ceil(scale), height.div_ceil(scale));
-        for py in 0..rh.div_ceil(usize::from(ph)) {
-            for px in 0..rw.div_ceil(usize::from(pw)) {
+        for py in 0..rh.div_ceil(ph as usize) {
+            for px in 0..rw.div_ceil(pw as usize) {
                 for c in 0..ncomps {
                     expected.insert((c, r as u8, px, py));
                 }
@@ -270,35 +270,35 @@ fn precinct_roundtrip(
 }
 
 /// `(width, height, levels, precincts, packets per component)`.
-type PrecinctCase = (usize, usize, u8, &'static [(u16, u16)], usize);
+type PrecinctCase = (usize, usize, u8, &'static [[u32; 2]], usize);
 
 #[test]
 fn explicit_precincts_roundtrip_under_every_progression() {
     let cases: &[PrecinctCase] = &[
         // One entry, repeated for every resolution, on a plane that is no multiple of it.
         // Resolutions 13x9, 25x18, 50x35, 100x70 give grids 1x1, 1x1, 2x2, 4x3.
-        (100, 70, 3, &[(32, 32)], 18),
+        (100, 70, 3, &[[32, 32]], 18),
         // A full per-resolution list: 32, 64 and 128 square, each a 2x2 grid.
-        (128, 128, 2, &[(16, 16), (32, 32), (64, 64)], 12),
+        (128, 128, 2, &[[16, 16], [32, 32], [64, 64]], 12),
         // A short list: the second entry covers resolutions 1 to 3.
-        (65, 33, 3, &[(4, 4), (8, 8)], 6 + 6 + 15 + 45),
+        (65, 33, 3, &[[4, 4], [8, 8]], 6 + 6 + 15 + 45),
         // Non-square, wide then tall. Grids 2x1 (24x20), 1x3 (48x40), 2x5 (96x80).
-        (96, 80, 2, &[(16, 64), (64, 16)], 15),
+        (96, 80, 2, &[[16, 64], [64, 16]], 15),
         // Smaller than the 64x64 code-block, which shrinks to 8 and then to 4.
-        (40, 40, 1, &[(8, 8)], 9 + 25),
+        (40, 40, 1, &[[8, 8]], 9 + 25),
         // Larger than the code-block. Grids 1x1 (75x50), 2x1 (150x100), 3x2 (300x200).
-        (300, 200, 2, &[(128, 128)], 9),
+        (300, 200, 2, &[[128, 128]], 9),
         // Size 1 at resolution 0, and the smallest size above it: single-sample blocks.
-        (6, 5, 1, &[(1, 1), (2, 2)], 9 + 9),
+        (6, 5, 1, &[[1, 1], [2, 2]], 9 + 9),
         // No decomposition: resolution 0 is the plane.
-        (50, 30, 0, &[(16, 16)], 8),
-        (3, 2, 0, &[(1, 1)], 6),
+        (50, 30, 0, &[[16, 16]], 8),
+        (3, 2, 0, &[[1, 1]], 6),
         // Degenerate planes, where a subband is empty.
-        (1, 40, 2, &[(2, 2)], 5 + 10 + 20),
-        (33, 1, 3, &[(4, 2)], 2 + 3 + 5 + 9),
+        (1, 40, 2, &[[2, 2]], 5 + 10 + 20),
+        (33, 1, 3, &[[4, 2]], 2 + 3 + 5 + 9),
         // Explicit sizes no smaller than the plane: one precinct per resolution.
-        (64, 48, 2, &[(256, 256)], 3),
-        (64, 48, 2, &[(32768, 32768)], 3),
+        (64, 48, 2, &[[256, 256]], 3),
+        (64, 48, 2, &[[32768, 32768]], 3),
     ];
     for &(width, height, levels, precincts, packets) in cases {
         for progression in PROGRESSIONS {
@@ -335,7 +335,7 @@ fn explicit_maximal_precincts_change_only_cod() {
         &[plane()],
         SampleType::U16,
         &EncodeParams {
-            precincts: vec![(32768, 32768)],
+            precincts: vec![[32768, 32768]],
             ..params(3)
         },
     )
@@ -357,7 +357,7 @@ fn explicit_maximal_precincts_change_only_cod() {
 #[test]
 fn invalid_precincts_are_refused() {
     let samples = synthetic(32, 32, 9, SampleType::U8);
-    let refusal = |levels: u8, precincts: &[(u16, u16)]| {
+    let refusal = |levels: u8, precincts: &[[u32; 2]]| {
         let plane = CoeffPlane::new(&samples, 32, 32).unwrap();
         let params = EncodeParams {
             precincts: precincts.to_vec(),
@@ -371,25 +371,25 @@ fn invalid_precincts_are_refused() {
         }
     };
     // Each message names the entry and its value.
-    assert!(refusal(2, &[(0, 16)]).starts_with("precincts[0] = [0, 16]"));
-    assert!(refusal(2, &[(16, 16), (16, 24)]).starts_with("precincts[1] = [16, 24]"));
-    // 32768 is the largest power of two a `u16` holds, so a larger side arrives as a
-    // non-power.
-    assert!(refusal(2, &[(u16::MAX, 16)]).starts_with("precincts[0] = [65535, 16]"));
+    assert!(refusal(2, &[[0, 16]]).starts_with("precincts[0] = [0, 16]"));
+    assert!(refusal(2, &[[16, 16], [16, 24]]).starts_with("precincts[1] = [16, 24]"));
+    // A side past 32768 is refused, a power of two or not.
+    assert!(refusal(2, &[[65536, 16]]).starts_with("precincts[0] = [65536, 16]"));
+    assert!(refusal(2, &[[u32::MAX, 16]]).starts_with("precincts[0] = [4294967295, 16]"));
     // A side of 1 above resolution 0, given directly and through the repeat rule.
-    let direct = refusal(2, &[(8, 8), (1, 8)]);
+    let direct = refusal(2, &[[8, 8], [1, 8]]);
     assert!(
         direct.starts_with("precincts[1] = [1, 8] applies to resolution 1:"),
         "{direct}"
     );
-    let repeated = refusal(2, &[(1, 1)]);
+    let repeated = refusal(2, &[[1, 1]]);
     assert!(
         repeated.starts_with("precincts[0] = [1, 1] applies to resolution 1 (the last entry"),
         "{repeated}"
     );
     // More entries than resolutions.
-    assert!(refusal(1, &[(8, 8); 3]).starts_with("precincts has 3 entries"));
-    assert!(refusal(0, &[(8, 8), (8, 8)]).starts_with("precincts has 2 entries"));
+    assert!(refusal(1, &[[8, 8]; 3]).starts_with("precincts has 3 entries"));
+    assert!(refusal(0, &[[8, 8], [8, 8]]).starts_with("precincts has 2 entries"));
 }
 
 #[test]
@@ -433,13 +433,13 @@ proptest! {
     ) {
         let resolutions = usize::from(levels) + 1;
         let entries = entries.min(resolutions);
-        let precincts: Vec<(u16, u16)> = exponents[..entries]
+        let precincts: Vec<[u32; 2]> = exponents[..entries]
             .iter()
             .enumerate()
             .map(|(i, &(x, y))| {
                 // A side of 1 is valid only for an entry that reaches resolution 0 alone.
                 let min = u8::from(i > 0 || (entries == 1 && resolutions > 1));
-                (1u16 << x.max(min), 1u16 << y.max(min))
+                [1u32 << x.max(min), 1u32 << y.max(min)]
             })
             .collect();
         precinct_roundtrip(

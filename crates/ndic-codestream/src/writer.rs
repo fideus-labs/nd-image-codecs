@@ -93,12 +93,7 @@ pub fn encode_image_with_depth(
     let levels = params.xy_levels;
     // Empty for maximal precincts, otherwise one `(PPx, PPy)` per resolution. Every exponent
     // above resolution 0 is at least 1, which the band-coordinate halving below relies on.
-    let precinct_sizes: Vec<[u32; 2]> = params
-        .precincts
-        .iter()
-        .map(|&(w, h)| [u32::from(w), u32::from(h)])
-        .collect();
-    let precincts = precinct_exponents(&precinct_sizes, levels)?;
+    let precincts = precinct_exponents(&params.precincts, levels)?;
     let (cbw, cbh) = (
         usize::from(params.code_block.0),
         usize::from(params.code_block.1),

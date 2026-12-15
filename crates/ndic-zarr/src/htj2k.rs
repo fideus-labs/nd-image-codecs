@@ -141,21 +141,9 @@ impl Htj2kConfig {
     }
 
     fn encode_params(&self) -> Result<EncodeParams> {
-        // `validate` bounds every side by 32768, which a `u16` holds; a caller that skipped
-        // it gets a refusal here, not a truncated size.
-        let side = |v: u32| {
-            u16::try_from(v)
-                .map_err(|_| invalid(format!("htj2k: precincts side {v} exceeds 32768")))
-        };
-        let precincts = self
-            .precincts
-            .iter()
-            .flatten()
-            .map(|&[w, h]| Ok((side(w)?, side(h)?)))
-            .collect::<Result<_>>()?;
         Ok(EncodeParams {
             xy_levels: self.xy_levels,
-            precincts,
+            precincts: self.precincts.clone().unwrap_or_default(),
             progression: self.progression_order()?,
             emit_tlm_plt: self.index,
             ..EncodeParams::default()
@@ -1036,26 +1024,6 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Htj2kConfig>(bad).is_err(), "{bad}");
         }
-    }
-
-    #[test]
-    fn encode_params_refuses_a_side_too_wide_for_u16_without_validate() {
-        // A caller that skips `validate` must get a refusal, not a side truncated to u16.
-        let config = Htj2kConfig {
-            precincts: Some(vec![[128, 128], [65536, 256]]),
-            ..Htj2kConfig::default()
-        };
-        match config.encode_params() {
-            Err(Error::InvalidArgument { message }) => {
-                assert_eq!(message, "htj2k: precincts side 65536 exceeds 32768");
-            }
-            other => panic!("expected a refusal, got {other:?}"),
-        }
-        let config = Htj2kConfig {
-            precincts: Some(vec![[32768, 2]]),
-            ..Htj2kConfig::default()
-        };
-        assert_eq!(config.encode_params().unwrap().precincts, vec![(32768, 2)]);
     }
 
     #[test]

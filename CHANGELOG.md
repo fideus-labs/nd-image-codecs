@@ -20,8 +20,14 @@
   for what the partition costs and saves, and the
   [`htj2k` specification](spec/codecs/htj2k/README.md) for the rules.
 
-  Three additions to public Rust types break a caller that spells the type out:
+  Three additions to public Rust types, and one changed field type, break a
+  caller that spells the type out:
 
+  - `ndic_core::EncodeParams::precincts` is now `Vec<[u32; 2]>`, the type the
+    codec configuration and the builder use; it was `Vec<(u16, u16)>`. The
+    writer refused every non-empty list until now, so an empty `vec![]` or
+    `Vec::new()` is all a caller could pass, and that still compiles.
+    Migration: write each size as `[width, height]`.
   - `ndic_zarr::htj2k::Htj2kConfig` has a new field, `precincts`. Migration: end
     a struct literal in `..Default::default()`, or add `precincts: None`.
   - `ndic_zarr::series::SeriesSpec` has a new field, `precincts`. Migration:

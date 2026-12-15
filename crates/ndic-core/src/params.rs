@@ -55,7 +55,7 @@ pub struct EncodeParams {
     /// Code-block dimensions (power of two, 4..=1024, product ≤ 4096) — HT uses
     /// 64×64 by default, matching `OpenJPH`.
     pub code_block: (u16, u16),
-    /// Precinct sizes in samples, one `(width, height)` pair per resolution, coarsest first:
+    /// Precinct sizes in samples, one `[width, height]` pair per resolution, coarsest first:
     /// entry `i` partitions resolution `i`, and resolution 0 is the `LL` band. A list shorter
     /// than `xy_levels + 1` repeats its last entry, unchanged, for every finer resolution.
     /// Empty ⇒ maximal precincts (`2^15 x 2^15`), which is what `COD` means with `Scod` bit 0
@@ -64,7 +64,7 @@ pub struct EncodeParams {
     /// Each side is a power of two from 1 to 32768, and at least 2 above resolution 0. A list
     /// longer than `xy_levels + 1` is refused. [`precinct_exponents`] states these rules and
     /// turns the sizes into the `PPx`/`PPy` exponents `COD` carries.
-    pub precincts: AllocVec<(u16, u16)>,
+    pub precincts: AllocVec<[u32; 2]>,
     /// Progression order.
     pub progression: ProgressionOrder,
     /// In-plane and inter-slice wavelet kernel.

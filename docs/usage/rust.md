@@ -96,14 +96,14 @@ assert_eq!(&codestream[..2], &[0xff, 0x4f]);   // SOC marker
 ```
 
 `EncodeParams::precincts` is where the plane encoder takes precinct sizes, as
-`(width, height)` per resolution, coarsest first; empty, the default, means
+`[width, height]` per resolution, coarsest first; empty, the default, means
 maximal precincts. The `htj2k` codec's configuration carries the same list as
 `Htj2kConfig::precincts`:
 
 ```rust
 use ndic_zarr::htj2k::Htj2kConfig;
 
-let partitioned = EncodeParams { precincts: vec![(32, 32)], ..EncodeParams::default() };
+let partitioned = EncodeParams { precincts: vec![[32, 32]], ..EncodeParams::default() };
 let partitioned_stream =
     ndic_codestream::writer::encode_image(&[plane], SampleType::U16, &partitioned)?;
 // Resolution 5 is 64×48 samples: four 32×32 precincts where there was one.
