@@ -11,6 +11,7 @@
 use std::path::PathBuf;
 
 use ndic_codestream::geometry::Canvas;
+use ndic_codestream::range::RangeIndex;
 use ndic_codestream::{Codestream, encode_image, jph};
 use ndic_core::{CoeffPlane, EncodeParams, Error, SampleType};
 use ndic_htj2k::dwt;
@@ -285,6 +286,89 @@ fn the_tile_grid_origin_of_a_single_tile_changes_nothing() {
             Err(Error::Codestream { .. })
         ));
     }
+}
+
+/// `stream`, which has one tile-part and no `PLT`, with its packet bodies split into tile-parts
+/// of the packets `tile_parts` lists by length, each tile-part that has packets indexed by a
+/// `PLT` segment.
+fn with_plt(stream: &[u8], tile_parts: &[&[u8]]) -> Vec<u8> {
+    let sot = stream.windows(2).position(|w| w == [0xFF, 0x90]).unwrap();
+    let psot = u32::from_be_bytes(stream[sot + 6..sot + 10].try_into().unwrap()) as usize;
+    // `OpenJPH` writes `SOD` right after the 12 bytes of `SOT`.
+    assert_eq!(stream[sot + 12..sot + 14], [0xFF, 0x93]);
+    let mut rest = &stream[sot + 14..sot + psot];
+    let mut out = stream[..sot].to_vec();
+    let count = u8::try_from(tile_parts.len()).unwrap();
+    for (i, lengths) in (0u8..).zip(tile_parts) {
+        // A length under 128 is one `Iplt` byte.
+        assert!(lengths.iter().all(|&len| len < 128));
+        let plt = if lengths.is_empty() {
+            Vec::new()
+        } else {
+            let lplt = u16::try_from(3 + lengths.len()).unwrap();
+            [&[0xFF, 0x58][..], &lplt.to_be_bytes(), &[0], lengths].concat()
+        };
+        let size: usize = lengths.iter().map(|&len| usize::from(len)).sum();
+        let psot = u32::try_from(12 + plt.len() + 2 + size).unwrap();
+        out.extend([0xFF, 0x90, 0, 10, 0, 0]);
+        out.extend(psot.to_be_bytes());
+        out.extend([i, count]);
+        out.extend(plt);
+        out.extend([0xFF, 0x93]);
+        out.extend(&rest[..size]);
+        rest = &rest[size..];
+    }
+    assert!(rest.is_empty(), "every packet goes in a tile-part");
+    out.extend(&stream[sot + psot..]);
+    out
+}
+
+#[test]
+fn empty_resolutions_have_no_packet_and_no_extent_in_plans() {
+    // The 1x21 image at x = 5, whose resolutions 0 and 1 hold no sample. Its one packet, 32
+    // bytes, is resolution 2's. With `PLT` added it can be planned, in one tile-part and in
+    // one tile-part per resolution, as `ojph_compress -tileparts R` writes it: two of them
+    // empty, with no packet and so no `PLT` entry.
+    let bytes = std::fs::read(fixture("ojph-origin-empty-resolution-1x21.j2c")).expect("fixture");
+    for stream in [
+        with_plt(&bytes, &[&[32]]),
+        with_plt(&bytes, &[&[], &[], &[32]]),
+    ] {
+        let cs = Codestream::parse(&stream).expect("parse");
+        let spans = cs.packet_index().expect("packet index");
+        let packets: Vec<_> = spans.iter().map(|s| (s.res, s.len)).collect();
+        assert_eq!(packets, [(2, 32)]);
+        let region = |rect, level| RangeIndex::region(&cs, rect, level).unwrap().decoded_size;
+        for level in 0..=2u8 {
+            // The whole image plans the size the resolution decodes to, no column included.
+            let dec = cs.decode_to_resolution(level).unwrap();
+            let want = [dec.height as u64, dec.width as u64];
+            assert_eq!(region((0, 0, 1, 21), level), want, "L{level}");
+        }
+        // Four rows: one, then two, then four of them, and still no column.
+        assert_eq!(region((0, 0, 1, 4), 0), [1, 0]);
+        assert_eq!(region((0, 0, 1, 4), 1), [2, 0]);
+        assert_eq!(region((0, 0, 1, 4), 2), [4, 1]);
+        // A thumbnail never plans an empty resolution, and its prefix decodes to its size.
+        let index = RangeIndex::from_codestream(&cs).unwrap();
+        for max_px in [1, 11, 21] {
+            let plan = index.thumbnail(max_px).unwrap();
+            assert_eq!(plan.max_res, 2);
+            let prefix = &stream[..usize::try_from(plan.total_bytes).unwrap()];
+            let dec = Codestream::parse_prefix(prefix)
+                .unwrap()
+                .decode_to_resolution(2)
+                .unwrap();
+            assert_eq!(plan.decoded_size, [21, 1]);
+            assert_eq!(dec.comps[0], textured(1, 21));
+        }
+    }
+    // A tile-part that holds packets still needs its entries.
+    let unindexed = Codestream::parse(&bytes).unwrap().packet_index();
+    assert!(
+        matches!(&unindexed, Err(Error::Unsupported { message }) if message.contains("PLT")),
+        "{unindexed:?}"
+    );
 }
 
 /// The most magnitude bits a band of a corrupted stream may declare for

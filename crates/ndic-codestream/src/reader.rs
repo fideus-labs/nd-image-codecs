@@ -418,7 +418,13 @@ impl<'a> Codestream<'a> {
     /// [`Error::Codestream`] when the index is inconsistent.
     pub fn packet_index(&self) -> Result<Vec<PacketSpan>> {
         self.check_supported()?;
-        if self.tile_parts.iter().any(|tp| tp.plt.is_empty()) {
+        // A tile-part with no packet needs no entry: an encoder that writes a tile-part per
+        // resolution writes an empty one for a resolution with no sample.
+        if self
+            .tile_parts
+            .iter()
+            .any(|tp| tp.plt.is_empty() && !tp.body.is_empty())
+        {
             return Err(Error::Unsupported {
                 message: "codestream has no PLT index".into(),
             });

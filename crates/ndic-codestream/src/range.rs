@@ -517,9 +517,13 @@ impl RangeIndex {
         let y0 = (y_start >> shift).max(region.y0 as u64);
         let x1 = (x_end >> shift).max(region.x0 as u64) + 1;
         let y1 = (y_end >> shift).max(region.y0 as u64) + 1;
+        // An axis in which the resolution holds no sample, as a low resolution of an image off
+        // the origin can, has no extent: the decode of that resolution has none either.
+        let width = if region.width() == 0 { 0 } else { x1 - x0 };
+        let height = if region.height() == 0 { 0 } else { y1 - y0 };
         Ok(plan(
             "region",
-            alloc::vec![y1 - y0, x1 - x0],
+            alloc::vec![height, width],
             max_res,
             Vec::new(),
             ranges,

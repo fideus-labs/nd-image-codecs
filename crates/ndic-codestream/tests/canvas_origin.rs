@@ -304,6 +304,33 @@ fn a_tile_grid_past_the_image_origin_is_malformed() {
 }
 
 #[test]
+fn region_sizes_at_an_odd_origin_start_at_the_first_sample() {
+    // The image of `ojph-origin-odd-37x21.j2c`, 37x21 at (5, 3) with 3 levels. Its four
+    // resolutions hold one maximal precinct each, as at the origin, so the writer's `PLT`
+    // still indexes the moved stream. Only the plan is checked: these packets are not this
+    // geometry's.
+    let stream = encode(37, 21, 3, ProgressionOrder::Rpcl);
+    let moved = moved(&stream, (5, 3), (0, 0), (42, 24));
+    let cs = Codestream::parse(&moved).unwrap();
+    assert_eq!(cs.packet_index().unwrap().len(), 4);
+    let size = |rect, level| RangeIndex::region(&cs, rect, level).unwrap().decoded_size;
+    // The whole image at each level is that resolution, 18x10 and not 19x11 one level down.
+    for level in 0..=3 {
+        let region = cs.canvas().resolution(3, level);
+        assert_eq!(
+            size((0, 0, 37, 21), level),
+            [region.height() as u64, region.width() as u64],
+            "L{level}"
+        );
+    }
+    // The first sample, at (5, 3), maps to (2, 1) one level down, before that resolution's
+    // first sample (3, 2): the rectangle starts at the resolution, one sample by one.
+    assert_eq!(size((0, 0, 1, 1), 2), [1, 1]);
+    assert_eq!(size((0, 0, 2, 2), 2), [1, 1]);
+    assert_eq!(size((0, 0, 4, 4), 2), [2, 2]);
+}
+
+#[test]
 fn moving_by_less_than_a_cell_is_another_image() {
     // The control for everything above: one sample off the cell boundary the geometry is
     // no longer that of the original, so the same packets do not decode to the same image.

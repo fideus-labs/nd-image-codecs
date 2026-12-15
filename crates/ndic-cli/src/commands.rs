@@ -199,10 +199,12 @@ pub fn expand(args: &ExpandArgs) -> anyhow::Result<()> {
         };
         let cs = Codestream::parse_prefix(cs_bytes)?;
         let entry = ndic_codestream::container::PlaneEntry::from_codestream(&cs, 0)?;
+        // A resolution with no sample, as an image off the origin can have, has no packet
+        // and a prefix of 0: the headers alone would "cover" it.
         let covered = entry
             .prefix
             .iter()
-            .rposition(|&p| u64::from(p) <= cs_bytes.len() as u64)
+            .rposition(|&p| p > 0 && u64::from(p) <= cs_bytes.len() as u64)
             .context("the prefix covers no complete resolution")?;
         let r = args
             .resolution

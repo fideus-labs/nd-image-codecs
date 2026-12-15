@@ -760,11 +760,7 @@ pub fn inverse_53_at(
         return inverse_53(plane, width, height, levels);
     }
     check_geometry(plane.len(), width, height)?;
-    let (Some(x1), Some(y1)) = (origin.0.checked_add(width), origin.1.checked_add(height)) else {
-        return Err(ndic_core::Error::InvalidArgument {
-            message: "plane origin plus its size overflows".into(),
-        });
-    };
+    let ((_, x1), (_, y1)) = super::spans(origin, width, height)?;
     let k = kernels();
     // With an odd first row a level has one more high row than low rows.
     let mut high = vec![0i32; height.div_ceil(2) * width];
