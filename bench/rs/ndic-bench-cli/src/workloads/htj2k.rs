@@ -229,6 +229,22 @@ fn ht_decode_precincts(config: &BenchConfig) -> BenchOutput {
     )
 }
 
+// The same plane in 4 x 4 precincts, far below twice the code-block: each band's share of a
+// precinct is one 2 x 2 code-block, and the plane is about 87,000 packets. What this measures
+// is the coding and assembly cost per packet, which the guidance on small precincts quotes.
+fn ht_encode_small_precincts(config: &BenchConfig) -> BenchOutput {
+    encode_lane_with(
+        config,
+        &synthetic_plane(1024, 1024),
+        (1024, 1024),
+        SampleType::U16,
+        &EncodeParams {
+            precincts: vec![[4, 4]],
+            ..EncodeParams::default()
+        },
+    )
+}
+
 // Planes unlike the camera-style fixture. A label map and a binary mask are
 // piecewise constant, where the wavelet spreads every edge across the detail
 // bands. A 16-wide plane leaves most of each code-block row empty.
@@ -290,6 +306,9 @@ inventory::submit! { BenchEntry::new("htj2k", "plane_encode_1024", ht_encode) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_decode_1024", ht_decode) }
 inventory::submit! { BenchEntry::new("htj2k", "precinct_encode_1024", ht_encode_precincts) }
 inventory::submit! { BenchEntry::new("htj2k", "precinct_decode_1024", ht_decode_precincts) }
+inventory::submit! {
+    BenchEntry::new("htj2k", "small_precinct_encode_1024", ht_encode_small_precincts)
+}
 inventory::submit! { BenchEntry::new("htj2k", "labels_encode_1024", ht_encode_labels) }
 inventory::submit! { BenchEntry::new("htj2k", "labels_decode_1024", ht_decode_labels) }
 inventory::submit! { BenchEntry::new("htj2k", "mask_encode_1024", ht_encode_mask) }

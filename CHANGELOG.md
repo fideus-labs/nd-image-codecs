@@ -45,6 +45,15 @@
   precincts; they used to write a `COD` that every reader, `ndic inspect`
   included, rejects.
 
+  Precincts of a few samples a side make a packet every few samples. One
+  tile-part's `PLT` indexes at most 16,639,744 packets, so `encode_image`
+  refuses a stream with more before coding it when `emit_tlm_plt` is set. The
+  `htj2k` codec stores such a chunk plane instead of failing the write. It
+  also stores, without coding, a plane whose packets alone, at one byte each
+  and two with the index, reach the stored plane's length, as coding would
+  have. `ndic_codestream::packet_count` and `MAX_INDEXED_PACKETS` expose the
+  count and the bound.
+
   Array metadata that carries `precincts` is refused by the Rust and Python
   codecs of 0.3 and earlier, which reject unknown members as the specification
   requires. They decode the chunks themselves (except under `PCRL` or `CPRL`),

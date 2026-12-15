@@ -1,6 +1,6 @@
 //! Committed micro-fixture tests: the tiny codestreams under
-//! `fixtures/codestreams/` must stay byte-stable and decode to their
-//! closed-form pixels.
+//! `fixtures/codestreams/` decode to their closed-form pixels, and those this
+//! project wrote stay byte-stable. The `ojph-*` ones `OpenJPH` wrote.
 
 use std::path::PathBuf;
 
@@ -70,4 +70,82 @@ fn tiny_jph_decodes_and_is_byte_stable() {
     let stream = encode_image(&[plane], SampleType::U8, &params).expect("encode");
     let rewrapped = jph::wrap(&stream, 8, 8, &[(8, false)]);
     assert_eq!(rewrapped, bytes, "fixture must stay byte-stable");
+}
+
+/// The `OpenJPH` fixture image: 29x19, three components, sample `(c, x, y)` =
+/// `(x² + 7y + xy + 61c) mod 256`.
+fn ojph_image() -> Vec<Vec<i32>> {
+    (0..3)
+        .map(|c| {
+            (0..29 * 19)
+                .map(|i| {
+                    let (x, y) = (i % 29, i / 29);
+                    (x * x + 7 * y + x * y + 61 * c) % 256
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Streams another encoder wrote with explicit precincts in the two position-major orders, the
+/// orders in which components interleave with positions. The `OpenJPH` interop tests cover the
+/// same ground where the `OpenJPH` tools are built; these run everywhere.
+#[test]
+fn ojph_pcrl_and_cprl_precinct_streams_decode() {
+    let image = ojph_image();
+    let planes: Vec<CoeffPlane> = image
+        .iter()
+        .map(|c| CoeffPlane::new(c, 29, 19).unwrap())
+        .collect();
+    for (name, progression, levels, exponents) in [
+        (
+            "ojph-3c-29x19-pcrl-precincts.j2c",
+            3,
+            2,
+            &[(1, 1), (2, 2), (3, 3)][..],
+        ),
+        (
+            "ojph-3c-29x19-cprl-precincts.j2c",
+            4,
+            3,
+            &[(2, 2), (2, 3), (3, 2), (3, 2)][..],
+        ),
+    ] {
+        let bytes = std::fs::read(fixture(name)).expect("fixture present");
+        let cs = Codestream::parse(&bytes).expect("parse");
+        assert_eq!((cs.siz.xsiz, cs.siz.ysiz, cs.siz.comps.len()), (29, 19, 3));
+        assert_eq!(
+            (cs.cod.progression, cs.cod.decomps, cs.cod.scod & 1),
+            (progression, levels, 1),
+            "{name}"
+        );
+        assert_eq!(cs.cod.precincts, exponents, "{name}");
+        assert!(cs.tlm.is_empty(), "{name}: OpenJPH wrote no TLM");
+
+        let dec = cs.decode().unwrap_or_else(|e| panic!("decode {name}: {e}"));
+        assert_eq!(dec.comps, image, "{name}");
+
+        // A reduced resolution skips the finer resolutions' packets, which these orders
+        // interleave with the ones it keeps. Our own stream of the image, maximal precincts in
+        // RPCL, gives the same subband samples.
+        let ours = encode_image(
+            &planes,
+            SampleType::U8,
+            &EncodeParams {
+                xy_levels: levels,
+                ..EncodeParams::default()
+            },
+        )
+        .unwrap();
+        let ours = Codestream::parse(&ours).unwrap();
+        for r in 0..levels {
+            let theirs = cs.decode_to_resolution(r).unwrap();
+            let expected = ours.decode_to_resolution(r).unwrap();
+            assert_eq!(
+                (theirs.width, theirs.height, &theirs.comps),
+                (expected.width, expected.height, &expected.comps),
+                "{name} resolution {r}"
+            );
+        }
+    }
 }

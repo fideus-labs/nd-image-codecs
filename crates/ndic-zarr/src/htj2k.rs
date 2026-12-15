@@ -19,7 +19,9 @@ use ndic_core::{
 
 use ndic_codestream::container::{ChunkHeader, PlaneEntry, StoredPlane};
 use ndic_codestream::reader::Codestream;
-use ndic_codestream::writer::{encode_image_with_depth, sample_depth};
+use ndic_codestream::writer::{
+    MAX_INDEXED_PACKETS, encode_image_with_depth, packet_count, sample_depth,
+};
 
 /// The `htj2k` codec `configuration` object (Zarr v3), shared verbatim by
 /// the Rust, Python, and TypeScript builders.
@@ -317,6 +319,9 @@ pub fn narrow_samples(samples: &[i32], dtype: SampleType, out: &mut Vec<u8>) -> 
 /// Encodes a chunk (native-endian `dtype` elements, C order, trailing dims
 /// `(y, x)`) into the `htj2k` container.
 ///
+/// A plane is stored rather than coded when its codestream would be at least as long, or when
+/// its precincts give more packets than the index can hold.
+///
 /// # Errors
 /// [`Error::InvalidArgument`] on geometry/byte-length mismatches,
 /// [`Error::Unsupported`] when a plane's dynamic range exceeds the HT
@@ -342,11 +347,22 @@ pub fn encode_chunk(
     let stored_len = StoredPlane::stored_len(height * width, dtype.size_bytes())
         .ok_or_else(|| invalid("chunk byte length overflows".into()))?;
     // Each plane is a codestream, or its raw samples when coding does not shrink it.
+    let coded = worth_coding(
+        packet_count(width, height, 1, &params)?,
+        config.index,
+        stored_len,
+    );
     let mut planes = Vec::with_capacity(num_planes);
     let mut any_stored = false;
     for p in 0..num_planes {
         let raw = &bytes[p * plane_bytes..(p + 1) * plane_bytes];
+        // Widened either way: it refuses the data types and samples `htj2k` cannot read back.
         let samples = widen_plane(raw, dtype)?;
+        if !coded {
+            planes.push((store_plane(raw, dtype), true));
+            any_stored = true;
+            continue;
+        }
         let depth = sample_depth(&samples, signed);
         let plane = CoeffPlane::new(&samples, width, height)?;
         let stream =
@@ -399,6 +415,19 @@ pub fn encode_chunk(
         out.extend_from_slice(plane);
     }
     Ok(out)
+}
+
+/// Whether a plane whose codestream has `packets` packets is worth coding, against storing its
+/// `stored_len` bytes.
+///
+/// Every packet takes a header byte, and with the index a `PLT` byte too, so the packet count
+/// alone can show that the codestream would not be shorter than the stored plane, or that the
+/// index could not hold its packets ([`MAX_INDEXED_PACKETS`], which the writer refuses). Either
+/// way the plane is stored without coding it; the first gives the bytes coding would have, as
+/// such a codestream is discarded. Only tiny precincts do either.
+fn worth_coding(packets: usize, index: bool, stored_len: usize) -> bool {
+    !(index && packets > MAX_INDEXED_PACKETS)
+        && packets.saturating_mul(1 + usize::from(index)) < stored_len
 }
 
 /// A stored plane of one plane's native-endian `dtype` elements.
@@ -937,6 +966,113 @@ mod tests {
             v1[4] = ndic_codestream::container::VERSION;
             assert!(decode_chunk(&v1, &shape, dtype).is_err());
         }
+    }
+
+    #[test]
+    fn coding_is_skipped_at_the_packet_bounds() {
+        const MAX: usize = MAX_INDEXED_PACKETS;
+        // The index holds `MAX` packets and not one more; without it there is no such bound.
+        assert!(worth_coding(MAX, true, usize::MAX));
+        assert!(!worth_coding(MAX + 1, true, usize::MAX));
+        assert!(worth_coding(MAX + 1, false, usize::MAX));
+        // At least two bytes a packet with the index, one without, against the stored length.
+        assert!(!worth_coding(1000, true, 2000));
+        assert!(worth_coding(1000, true, 2001));
+        assert!(!worth_coding(1000, false, 1000));
+        assert!(worth_coding(1000, false, 1001));
+        assert!(!worth_coding(usize::MAX, false, usize::MAX));
+    }
+
+    #[test]
+    fn a_plane_the_index_cannot_hold_is_stored_without_coding() {
+        // 4096 x 4096 samples at 1 x 1 precincts and no levels: 16,777,216 packets, past the
+        // 16,639,744 the PLT segments of one tile-part hold. The writer refuses that stream, so
+        // the chunk stores the plane rather than failing the write. In uint16 the stored plane
+        // is twice the packet count, so only the index bound stores it.
+        let (h, w) = (4096, 4096);
+        let shape = [1, h, w];
+        let config = Htj2kConfig {
+            xy_levels: 0,
+            precincts: Some(vec![[1, 1]]),
+            ..Htj2kConfig::default()
+        };
+        let params = config.encode_params().unwrap();
+        assert!(packet_count(w, h, 1, &params).unwrap() > MAX_INDEXED_PACKETS);
+        let stored_len = StoredPlane::stored_len(h * w, 2).unwrap();
+        assert!(2 * packet_count(w, h, 1, &params).unwrap() < stored_len);
+
+        let bytes: Vec<u8> = (0..h * w)
+            .flat_map(|i| u16::try_from(i % 4099).unwrap().to_ne_bytes())
+            .collect();
+        let chunk = encode_chunk(&bytes, &shape, SampleType::U16, &config).unwrap();
+        assert_eq!(chunk[4], ndic_codestream::container::VERSION_STORED);
+        let (header, ranges) = plane_ranges(&chunk).unwrap();
+        assert!(header.planes.is_some());
+        assert!(StoredPlane::is_stored(&chunk[ranges[0].0..]));
+        assert_eq!(
+            decode_chunk(&chunk, &shape, SampleType::U16).unwrap(),
+            bytes
+        );
+        // The samples are still checked before the plane is stored: a uint32 sample past the
+        // 32-bit datapath would not read back.
+        let mut wide = vec![0u8; h * w * 4];
+        wide[..4].copy_from_slice(&(1u32 << 31).to_ne_bytes());
+        assert!(matches!(
+            encode_chunk(&wide, &shape, SampleType::U32, &config),
+            Err(Error::InvalidArgument { message }) if message.contains("exceeds the 32-bit HT")
+        ));
+    }
+
+    #[test]
+    fn a_plane_whose_packets_alone_outgrow_it_is_stored_as_coding_would_store_it() {
+        // uint8 at 1 x 1 precincts and no levels: one packet a sample, each at least a header
+        // byte and a PLT byte, so the codestream is at least twice the plane. Coding it would
+        // be discarded; the shortcut stores the same plane without coding it.
+        let (h, w) = (40, 48);
+        let shape = [2, h, w];
+        let mut bytes: Vec<u8> = (0..h * w).map(|i| u8::try_from(i % 251).unwrap()).collect();
+        bytes.extend(noise_bytes(h * w));
+        let config = Htj2kConfig {
+            xy_levels: 0,
+            precincts: Some(vec![[1, 1]]),
+            ..Htj2kConfig::default()
+        };
+        let params = config.encode_params().unwrap();
+        let stored_len = StoredPlane::stored_len(h * w, 1).unwrap();
+        for plane in bytes.chunks(h * w) {
+            let samples = widen_plane(plane, SampleType::U8).unwrap();
+            let depth = sample_depth(&samples, false);
+            let coeffs = CoeffPlane::new(&samples, w, h).unwrap();
+            let stream = encode_image_with_depth(&[coeffs], depth, false, &params).unwrap();
+            assert!(
+                stream.len() >= stored_len,
+                "{} < {stored_len}",
+                stream.len()
+            );
+        }
+
+        let chunk = encode_chunk(&bytes, &shape, SampleType::U8, &config).unwrap();
+        let (_, ranges) = plane_ranges(&chunk).unwrap();
+        assert!(
+            ranges
+                .iter()
+                .all(|&(o, _)| StoredPlane::is_stored(&chunk[o..]))
+        );
+        assert_eq!(decode_chunk(&chunk, &shape, SampleType::U8).unwrap(), bytes);
+        // The bound is a floor, not an estimate: without the index a packet takes one byte, and
+        // a uint16 plane of ones, zero after the level shift and every packet empty, still
+        // comes out a codestream.
+        let flat: Vec<u8> = (0..h * w).flat_map(|_| 1u16.to_ne_bytes()).collect();
+        let config = Htj2kConfig {
+            index: false,
+            ..config
+        };
+        let chunk = encode_chunk(&flat, &[1, h, w], SampleType::U16, &config).unwrap();
+        assert_eq!(chunk[4], ndic_codestream::container::VERSION);
+        assert_eq!(
+            decode_chunk(&chunk, &[1, h, w], SampleType::U16).unwrap(),
+            flat
+        );
     }
 
     #[test]

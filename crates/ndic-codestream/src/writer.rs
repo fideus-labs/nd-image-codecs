@@ -31,8 +31,38 @@ use crate::quant::Quant;
 const PLT_PAYLOAD_MAX: usize = 65_000;
 
 /// The most packets one tile-part's `PLT` segments can index: 256 of them (`Zplt` is one
-/// byte), each holding at most `PLT_PAYLOAD_MAX - 1` one-byte entries.
-const MAX_INDEXED_PACKETS: usize = 256 * (PLT_PAYLOAD_MAX - 1);
+/// byte), each holding at most 64,999 one-byte entries. [`encode_image`] writes one tile-part,
+/// so with `emit_tlm_plt` it refuses a stream whose [`packet_count`] exceeds this.
+pub const MAX_INDEXED_PACKETS: usize = 256 * (PLT_PAYLOAD_MAX - 1);
+
+/// The number of packets [`encode_image`] writes for `components` planes of `width` × `height`
+/// samples under `params`: one per precinct of each resolution and component.
+///
+/// It is counted from the geometry alone, before any block is coded, and it bounds the
+/// codestream's length from below: a packet header takes at least one byte, and with
+/// `emit_tlm_plt` the packet's `PLT` entry takes one more. Saturates rather than overflowing.
+///
+/// # Errors
+/// [`Error::InvalidArgument`] when [`precinct_exponents`] refuses `params.precincts` or
+/// `params.xy_levels`.
+pub fn packet_count(
+    width: usize,
+    height: usize,
+    components: usize,
+    params: &EncodeParams,
+) -> Result<usize> {
+    let levels = params.xy_levels;
+    // Empty for maximal precincts, else one pair per resolution, as `Cod::precinct_exp` reads.
+    let exponents = precinct_exponents(&params.precincts, levels)?;
+    Ok((0..=levels)
+        .map(|r| {
+            let (ppx, ppy) = exponents.get(usize::from(r)).copied().unwrap_or((15, 15));
+            let (nx, ny) = precinct_grid(width, height, levels, r, ppx, ppy);
+            nx.saturating_mul(ny)
+        })
+        .fold(0usize, usize::saturating_add)
+        .saturating_mul(components))
+}
 
 /// Encodes one or more equally-sized component planes into a codestream.
 ///
@@ -177,14 +207,7 @@ pub fn encode_image_with_depth(
         // Every packet takes at least one byte of `PLT`, so small precincts on a large plane can
         // need more entries than the tile-part's `PLT` segments hold. Counted from the geometry,
         // so such a stream is refused before any block is coded rather than after.
-        let packets = (0..=levels)
-            .map(|r| {
-                let (ppx, ppy) = cod.precinct_exp(r);
-                let (nx, ny) = precinct_grid(width, height, levels, r, ppx, ppy);
-                nx.saturating_mul(ny)
-            })
-            .fold(0usize, usize::saturating_add)
-            .saturating_mul(comps.len());
+        let packets = packet_count(width, height, comps.len(), params)?;
         if packets > MAX_INDEXED_PACKETS {
             return Err(Error::InvalidArgument {
                 message: format!(
@@ -196,6 +219,10 @@ pub fn encode_image_with_depth(
         }
     }
 
+    let layouts: Vec<ResolutionLayout> = (0..=levels)
+        .map(|r| ResolutionLayout::new(width, height, levels, r, &cod, (cbw, cbh)))
+        .collect();
+
     // ---- per-component wavelet transform + block coding ---------------
     let mut resolutions: Vec<Vec<Vec<BandBlocks>>> = Vec::new(); // [comp][res][band]
     let mut coder = ndic_htj2k::BlockEncoder::new();
@@ -204,13 +231,11 @@ pub fn encode_image_with_depth(
         // The SIMD lane is bit-identical to the scalar reference
         // (differential-tested) and substantially faster.
         dwt::simd::forward_53(&mut plane, width, height, levels)?;
-        let mut per_res = Vec::with_capacity(usize::from(levels) + 1);
-        for r in 0..=levels {
-            let bands = bands_of_resolution(width, height, levels, r);
-            let (ppx, ppy) = cod.precinct_exp(r);
-            let (ecbw, ecbh) = effective_cb(cbw, cbh, ppx, ppy, r);
-            let mut band_blocks = Vec::with_capacity(bands.len());
-            for band in &bands {
+        let mut per_res = Vec::with_capacity(layouts.len());
+        for layout in &layouts {
+            let (ecbw, ecbh) = layout.cb;
+            let mut band_blocks = Vec::with_capacity(layout.bands.len());
+            for band in &layout.bands {
                 band_blocks.push(code_band(
                     &mut coder, &plane, width, band, ecbw, ecbh, &quant,
                 )?);
@@ -235,38 +260,41 @@ pub fn encode_image_with_depth(
         |r| cod.precinct_exp(r),
     );
     // Headers come first, so the tile-part's length and its PLT are known before any block data
-    // is written, and the data moves once, straight into the codestream.
-    let mut packets = Vec::with_capacity(packet_order.len());
+    // is written, and the data moves once, straight into the codestream. Small precincts make a
+    // packet per few samples, so what a packet keeps until then is its header bytes, in one
+    // buffer shared by all, and its length; its blocks stay in the band grids.
+    let mut headers = Vec::new();
+    let mut header_ends = Vec::with_capacity(packet_order.len());
     let mut packet_lengths = Vec::with_capacity(packet_order.len());
     let mut body_len = 0usize;
-    for (c, r, px, py) in packet_order {
-        let (ppx, ppy) = cod.precinct_exp(r);
-        let (ecbw, ecbh) = effective_cb(cbw, cbh, ppx, ppy, r);
-        // Precinct exponents in band coordinates: a subband of a resolution above 0 has half
-        // the resolution's extent.
-        let halved = u8::from(r > 0);
-        let (bpx, bpy) = (ppx - halved, ppy - halved);
-        let bands = bands_of_resolution(width, height, levels, r);
-        let precinct: Vec<BandBlocks> = bands
-            .iter()
-            .zip(&mut resolutions[c][usize::from(r)])
-            .map(|(band, coded)| {
-                let (bx0, by0, nx, ny) =
-                    precinct_block_range(band.w, band.h, bpx, bpy, px, py, ecbw, ecbh);
-                // Each block belongs to one precinct, so it moves out rather than being copied.
-                let blocks = (by0..by0 + ny)
-                    .flat_map(|by| (bx0..bx0 + nx).map(move |bx| (bx, by)))
-                    .map(|(bx, by)| coded.blocks[by * coded.nx + bx].take())
-                    .collect();
-                BandBlocks { nx, ny, blocks }
-            })
-            .collect();
-        let header = packet_header(&precinct);
-        let len = header.len() + included(&precinct).map(|cb| cb.data.len()).sum::<usize>();
+    // The precinct a header is built from. Each block belongs to one precinct, so it moves in
+    // from its grid and back out, never copied; the vectors are reused from packet to packet.
+    let mut precinct: Vec<BandBlocks> = Vec::new();
+    for &(c, r, px, py) in &packet_order {
+        let layout = &layouts[usize::from(r)];
+        let grids = &mut resolutions[c][usize::from(r)];
+        precinct.resize_with(grids.len(), BandBlocks::default);
+        for ((band, grid), held) in layout.bands.iter().zip(grids.iter_mut()).zip(&mut precinct) {
+            let range = layout.precinct_range(band, px, py);
+            (held.nx, held.ny) = (range.2, range.3);
+            // Empty: the blocks went back after the previous packet.
+            held.blocks
+                .extend(grid_indices(range, grid.nx).map(|i| grid.blocks[i].take()));
+        }
+        let header_start = headers.len();
+        headers.extend_from_slice(&packet_header(&precinct));
+        header_ends.push(headers.len());
+        let len = headers.len() - header_start
+            + included(&precinct).map(|cb| cb.data.len()).sum::<usize>();
         #[allow(clippy::cast_possible_truncation)]
         packet_lengths.push(len as u32);
         body_len += len;
-        packets.push((header, precinct));
+        for ((band, grid), held) in layout.bands.iter().zip(grids.iter_mut()).zip(&mut precinct) {
+            let range = layout.precinct_range(band, px, py);
+            for (i, block) in grid_indices(range, grid.nx).zip(held.blocks.drain(..)) {
+                grid.blocks[i] = block;
+            }
+        }
     }
 
     // ---- tile-part header ---------------------------------------------
@@ -297,8 +325,14 @@ pub fn encode_image_with_depth(
             if start >= packet_lengths.len() {
                 break;
             }
+            // Reached only with millions of packets, enough of them 128 bytes or longer that
+            // their entries take two bytes or more.
             zplt = zplt.checked_add(1).ok_or_else(|| Error::InvalidArgument {
-                message: "more than 256 PLT segments required".into(),
+                message: format!(
+                    "the {} packet lengths need more than the 256 PLT segments of one \
+                     tile-part; use larger precincts, or write no PLT index",
+                    packet_lengths.len()
+                ),
             })?;
         }
     }
@@ -368,14 +402,68 @@ pub fn encode_image_with_depth(
     )?;
     out.extend_from_slice(&plt);
     out.extend_from_slice(&markers::SOD.to_be_bytes());
-    for (header, precinct) in &packets {
-        out.extend_from_slice(header);
-        for cb in included(precinct) {
-            out.extend_from_slice(&cb.data);
+    // Each packet's header, then its included blocks' data, band by band and each band's blocks
+    // in raster order: the order `included` gave its length in.
+    let mut header_start = 0;
+    for (&(c, r, px, py), &header_end) in packet_order.iter().zip(&header_ends) {
+        out.extend_from_slice(&headers[header_start..header_end]);
+        header_start = header_end;
+        let layout = &layouts[usize::from(r)];
+        for (band, grid) in layout.bands.iter().zip(&resolutions[c][usize::from(r)]) {
+            for i in grid_indices(layout.precinct_range(band, px, py), grid.nx) {
+                if let Some(cb) = &grid.blocks[i] {
+                    out.extend_from_slice(&cb.data);
+                }
+            }
         }
     }
     out.extend_from_slice(&markers::EOC.to_be_bytes());
     Ok(out)
+}
+
+/// One resolution's bands and how its precincts partition them into code-blocks.
+struct ResolutionLayout {
+    bands: Vec<Band>,
+    /// The precinct exponents in band coordinates: a subband of a resolution above 0 has half
+    /// the resolution's extent.
+    band_exp: (u8, u8),
+    /// The code-block size, no larger than the precinct in band coordinates (T.800 B.7).
+    cb: (usize, usize),
+}
+
+impl ResolutionLayout {
+    fn new(
+        width: usize,
+        height: usize,
+        levels: u8,
+        r: u8,
+        cod: &Cod,
+        (cbw, cbh): (usize, usize),
+    ) -> Self {
+        let (ppx, ppy) = cod.precinct_exp(r);
+        // Every exponent above resolution 0 is at least 1, which `precinct_exponents` checks.
+        let halved = u8::from(r > 0);
+        Self {
+            bands: bands_of_resolution(width, height, levels, r),
+            band_exp: (ppx - halved, ppy - halved),
+            cb: effective_cb(cbw, cbh, ppx, ppy, r),
+        }
+    }
+
+    /// The `(bx0, by0, nx, ny)` range of `band`'s code-blocks that precinct `(px, py)` holds.
+    fn precinct_range(&self, band: &Band, px: usize, py: usize) -> (usize, usize, usize, usize) {
+        let ((bpx, bpy), (cbw, cbh)) = (self.band_exp, self.cb);
+        precinct_block_range(band.w, band.h, bpx, bpy, px, py, cbw, cbh)
+    }
+}
+
+/// The indices, in raster order, of the `(bx0, by0, nx, ny)` range of a block grid `grid_nx`
+/// blocks wide.
+fn grid_indices(
+    (bx0, by0, nx, ny): (usize, usize, usize, usize),
+    grid_nx: usize,
+) -> impl Iterator<Item = usize> {
+    (by0..by0 + ny).flat_map(move |by| (bx0..bx0 + nx).map(move |bx| by * grid_nx + bx))
 }
 
 /// The included code-blocks of a precinct's bands, in the order their data follows the packet

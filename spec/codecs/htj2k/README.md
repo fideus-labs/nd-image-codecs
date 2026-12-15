@@ -129,12 +129,20 @@ is `true`.
 
 Smaller precincts mean more packets. Each packet costs at least one header
 byte and one `PLT` byte, and a precinct that shrinks the code-block (64 × 64 in
-the reference implementation) costs coding efficiency as well. The reference
-encoder writes each plane as one tile-part, whose 256 `PLT` segments hold at
-most 16,639,744 packet lengths. With `index` set it therefore refuses, before
-coding, a plane whose precincts give more packets than that. Only precincts
-of one or two samples a side, on a plane of many millions of samples,
-come near it.
+the reference implementation) costs coding efficiency as well. It costs the
+encoder too: a precinct no larger than twice the code-block holds one
+code-block per band, so precincts of a few samples a side make a code-block
+and a packet every few samples, and the reference encoder's time and memory
+grow with their count. [Range access](https://github.com/fideus-labs/nd-image-codecs/blob/main/docs/architecture/range-access.md)
+has measurements.
+
+The reference encoder writes each plane as one tile-part, whose 256 `PLT`
+segments hold at most 16,639,744 packet lengths. The reference codec stores a
+plane without coding it when the packet count alone rules a shorter
+codestream out: more packets than that with `index` set, or so many that
+their minimum bytes, one each and two with `index`, reach the stored plane's
+length. Only precincts of one or two samples a side, on a plane of many
+millions of samples, come near either bound.
 
 ### Other tools' conventions
 
