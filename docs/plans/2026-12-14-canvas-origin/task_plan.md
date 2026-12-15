@@ -26,12 +26,13 @@ fixtures and the benchmark are as approved.
 
 ## Next Step
 
-Phase 6: register the two `transform/dwt53_inv_2048` benchmark rows, run
-`scripts/bench-ab.sh`, then the documentation pages and the gates.
+The implementation is done and committed (Phases 1 to 6). What is left is the pull request
+of Phase 7, which the workflow's pull-request stage opens: it must carry the statements
+listed in progress.md under "For the pull request".
 
 ## Current Phase
 
-Phase 6 (Phases 1 to 5 are complete)
+Phase 7 (Phases 1 to 6 are complete; the pull request is opened by a later stage)
 
 ## Context
 
@@ -310,12 +311,12 @@ tested against our decode of the unpatched stream and not against OpenJPH.
 
 ### Phase 6: Benchmark, documentation, gates
 
-- [ ] `bench/rs/ndic-bench-cli/src/workloads/htj2k.rs`: register `transform/dwt53_inv_2048`
+- [x] `bench/rs/ndic-bench-cli/src/workloads/htj2k.rs`: register `transform/dwt53_inv_2048`
       (origin (0, 0)) and `transform/dwt53_inv_2048_origin` (origin (1, 1), odd at every
       level), following `dwt53_fwd`.
-- [ ] `scripts/bench-ab.sh --filter htj2k/` and `--filter transform/`: no regression on the
+- [x] `scripts/bench-ab.sh --filter htj2k/` and `--filter transform/`: no regression on the
       existing rows. Quote only numbers from that one run.
-- [ ] Docs: `docs/architecture/codestream.md` (a section on the decoding scope and the canvas
+- [x] Docs: `docs/architecture/codestream.md` (a section on the decoding scope and the canvas
       origin: one tile at any image origin and any tile-grid origin `SIZ` allows is accepted,
       several tiles are rejected, the writer emits origin 0 for both);
       `docs/architecture/range-access.md` (`rect` is image-relative; reduced sizes follow the
@@ -323,21 +324,24 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       `docs/architecture/wavelet-transform.md` (parity by absolute coordinate, the `_at` entry
       points, kernels unchanged); `docs/development/test-data.md` (the new fixtures and the
       wider interop matrix). No new page, so no `toc` change.
-- [ ] Gates: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets` with and
+      Added while implementing: a paragraph in `docs/usage/cli.md` on what `--rect` counts
+      from, and the `Unreleased` entries of `CHANGELOG.md` (the feature, and the breaking
+      change to `ndic_codestream::geometry`, as the last breaking change was recorded).
+- [x] Gates: `cargo fmt --all --check`; `cargo clippy --workspace --all-targets` with and
       without `--features ndic-zarr/zarrs,ndic-lift/serde`; `cargo test --workspace --features
       ndic-zarr/zarrs,ndic-lift/serde`; `cargo check -p ndic-zarr --target
       wasm32-unknown-unknown --features wasm`; `cargo doc --workspace --no-deps` without a new
       warning; `cd docs && NODE_OPTIONS=--dns-result-order=ipv4first npm run check`; the corpus
       test with the corpus fetched.
-- [ ] Unsafe check: `git diff` shows no hunk inside `mod neon` or `mod avx2`, and
+- [x] Unsafe check: `git diff` shows no hunk inside `mod neon` or `mod avx2`, and
       `grep -rnw unsafe --include='*.rs' crates bindings bench` finds no new code line
       (13 matching lines at the merge base).
-- [ ] Record results in progress.md and mark the acceptance criteria below.
-- **Status:** pending
+- [x] Record results in progress.md and mark the acceptance criteria below.
+- **Status:** complete
 
 ### Phase 7: Delivery
 
-- [ ] Commits in Conventional Commits form. The geometry signatures change, so the codestream
+- [x] Commits in Conventional Commits form. The geometry signatures change, so the codestream
       commit is `feat(codestream)!: decode single-tile codestreams at a non-zero canvas origin`
       with a `BREAKING CHANGE:` footer naming `ndic_codestream::geometry`. The transform is
       `feat(htj2k): 5/3 transform at an arbitrary canvas origin`.
@@ -345,16 +349,22 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       OpenJPH, number of streams, no skip), and lists what stays unsupported. It also says
       that a single tile is accepted at any tile-grid origin, which is wider than the task's
       first wording, and that this was decided at the plan review.
-- **Status:** pending
+- **Status:** in_progress
+
+The second item is not this stage's to finish: the workflow's pull-request stage opens the
+pull request after the reviews. What it has to say is written out for it in progress.md, under
+"For the pull request".
 
 ## Acceptance Criteria
 
-- [ ] A1. With the OpenJPH tools built, `cargo test -p ndic-codestream --test openjph_interop --
+- [x] A1. With the OpenJPH tools built, `cargo test -p ndic-codestream --test openjph_interop --
       --nocapture` prints no `skipping:` line and decodes every stream of the Phase 5 matrix
       bit-exactly at full resolution.
-- [ ] A2. For the stated subset, `decode_to_resolution(r)` equals `ojph_expand -skip_res` in
+      **Met. Run of 2026-12-15 against OpenJPH `27f647d`: no `skipping:` line; "canvas origin: 49 ojph_compress streams decoded bit-exactly, 123 decodes compared" (`we_decode_ojph_compress_streams_at_a_canvas_origin`).**
+- [x] A2. For the stated subset, `decode_to_resolution(r)` equals `ojph_expand -skip_res` in
       size and samples at every `r`, including a resolution of zero width.
-- [ ] A3. Tile grid. (a) A single-tile stream decodes whatever its tile-grid origin:
+      **Met. Same test: 74 of the 123 decodes are `-skip_res` ones, over 26 streams, the 1x21 image at (5, 0) with its 0x6 and 0x11 resolutions among them. In CI: `reduced_sizes_at_a_canvas_origin_are_those_openjph_writes` in `tests/fixtures.rs`.**
+- [x] A3. Tile grid. (a) A single-tile stream decodes whatever its tile-grid origin:
       `ojph_compress -image_offset {5,3} -tile_offset {2,1}` decodes bit-exactly at full and at
       every reduced resolution, and the other rows of the Phase 5 tile-grid table (equal to
       the image origin, mixed per axis, the smallest single tile, with precincts, straddling
@@ -364,33 +374,46 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       origin past the image origin is still `Error::Codestream`. (d) Without OpenJPH, in CI:
       the 24 rewritten tile-grid origins of the odd-origin fixture decode to the samples of the
       committed file.
-- [ ] A4. The geometry tests of Phase 3 pass without OpenJPH: brute-force agreement for bands,
+      **Met. (a) `we_decode_a_single_tile_at_any_tile_grid_origin`: 7 streams, 17 decodes, each differing from its default-tile-grid twin only in bytes 24..40. (b) `several_tiles_stay_unsupported` in `openjph_interop.rs` (4 streams) and in `canvas_origin.rs`. (c) `a_tile_grid_past_the_image_origin_is_malformed`. (d) `the_tile_grid_origin_of_a_single_tile_changes_nothing` in `tests/fixtures.rs`, 24 origins.**
+- [x] A4. The geometry tests of Phase 3 pass without OpenJPH: brute-force agreement for bands,
       code-blocks, precincts and all five packet orders at random origins.
-- [ ] A5. The transform tests of Phase 2 pass without OpenJPH: the scalar pair round-trips at
+      **Met. `geometry::tests`, 16 tests, 5 of them property tests against brute force (`prop_packet_order_is_the_walk_of_the_standard` for the five orders). Five wrong geometries each fail 2 to 6 of them.**
+- [x] A5. The transform tests of Phase 2 pass without OpenJPH: the scalar pair round-trips at
       every parity, the SIMD lane equals the scalar one bit-exactly, and both equal the
       existing functions at origin (0, 0).
-- [ ] A6. A stream moved by a `SIZ` patch gives the same decode, packet index, thumbnail plans,
+      **Met. `cargo test -p ndic-htj2k`, 35 + 3 + 1: `roundtrips_at_every_origin`, `prop_roundtrips_at_any_origin`, `inverse_at_an_origin_matches_scalar_bit_exactly`, `at_the_origin_the_transform_is_the_anchored_one`, `inverse_at_the_origin_is_the_anchored_inverse`.**
+- [x] A6. A stream moved by a `SIZ` patch gives the same decode, packet index, thumbnail plans,
       prefix decodes and region plan as the original, for every row of the Phase 4 tile-grid
       table, the tile size of `u32::MAX` included.
-- [ ] A7. The three committed OpenJPH fixtures decode to their closed form at full resolution
+      **Met. `tests/canvas_origin.rs`, 6 tests: `a_moved_stream_decodes_and_plans_as_the_original` (six single-tile grids, the `u32::MAX` tile included) and `a_moved_stream_with_several_precincts_keeps_its_packet_order`.**
+- [x] A7. The three committed OpenJPH fixtures decode to their closed form at full resolution
       and to the reference pyramid at every reduced resolution, in CI, without OpenJPH.
-- [ ] A8. Zero-origin behaviour is unchanged: `tests/fixtures.rs` byte-stability and the
+      **Met, for four fixtures (the plan had three; see Phase 5). `openjph_streams_at_a_canvas_origin_decode_to_their_image` in `tests/fixtures.rs`; it fails under both reader mutations tried.**
+- [x] A8. Zero-origin behaviour is unchanged: `tests/fixtures.rs` byte-stability and the
       round-trip, range-plan, malformed, Zarr and CLI suites pass with their expectations
       untouched; the corpus test still reports 7 bit-exact files and the same 3 skipped.
-- [ ] A9. `scripts/bench-ab.sh` reports no regression on the existing `htj2k/*` and
+      **Met. `cargo test --workspace --features ndic-zarr/zarrs,ndic-lift/serde`: 320 passed, 0 failed, over 36 targets, with no expectation of an existing test edited. Corpus: 7 bit-exact, the same 3 skipped. The compression ratios of all 72 `htj2k/*` benchmark rows equal the base's.**
+- [x] A9. `scripts/bench-ab.sh` reports no regression on the existing `htj2k/*` and
       `transform/*` rows, and the two new `transform/dwt53_inv_2048*` rows are registered.
-- [ ] A10. No new `unsafe`, no new `allow(unsafe_code)`, no edit inside the two `core::arch`
+      **Met as the gate defines it, with a reservation. `scripts/bench-ab.sh` exited 0 for `--filter transform/` (44 rows, 22 of them the new ones) and `--filter htj2k/` (72 rows): no row regressed. The machine was too loaded for the report to show more than that; the measured spread and a second comparison are in progress.md, Phase 6.**
+- [x] A10. No new `unsafe`, no new `allow(unsafe_code)`, no edit inside the two `core::arch`
       modules, workspace lints untouched.
-- [ ] A11. The gates of Phase 6 pass: format, clippy pedantic on all targets, the workspace
+      **Met. `grep -rnw unsafe` finds 13 lines, as at the merge base. The hunks of `dwt/simd.rs` are the header, the import, and additions after `synthesize_row`, `inverse_level` and `inverse_53`; none is inside `mod portable`, `mod neon` or `mod avx2`. No `Cargo.toml` changed.**
+- [x] A11. The gates of Phase 6 pass: format, clippy pedantic on all targets, the workspace
       tests with CI's features, the `wasm32` check, the docs check.
-- [ ] A12. The headers of `geometry.rs`, `reader.rs`, `dwt/mod.rs` and `dwt/simd.rs` and the
+      **Met. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets` with and without the features, and with `-D warnings`; the workspace tests; `cargo check -p ndic-zarr --target wasm32-unknown-unknown --features wasm`; `npm run check` in `docs/` (exit 0). `cargo doc` gives 6 warnings, all in lines this branch did not write.**
+- [x] A12. The headers of `geometry.rs`, `reader.rs`, `dwt/mod.rs` and `dwt/simd.rs` and the
       four documentation pages state the new scope, and none still says the reader or the
       geometry needs a canvas at the origin (`grep -rni "anchored at\|offset-canvas" crates
       docs/architecture` lists only statements that are still true).
-- [ ] A13. No Part 2 marker is read or written, no error enum is added, every new fallible
+      **Met. The grep lists eight lines: six say that a partition is anchored at coordinate 0, and two describe the entry points that take a plane anchored at the origin. None says the reader or the geometry needs one.**
+- [x] A13. No Part 2 marker is read or written, no error enum is added, every new fallible
       function returns `ndic_core::Result`.
+      **Met. The diff adds no `enum` and no marker; `forward_53_at`, `inverse_53_at` and the reader's functions return `ndic_core::Result`.**
 - [ ] A14. The pull request says `Closes #36`, reports that the interop test ran, and states
       the tile-grid scope: one tile at any tile-grid origin, several tiles unsupported.
+      **Not yet: there is no pull request at this stage. The statements it must carry are in
+      progress.md, "For the pull request".**
 
 ## Risks
 
@@ -462,6 +485,7 @@ it and are stated here so they are not silent:
 | A fourth committed stream, for an empty resolution | Without it CI never takes the reader's early return for a resolution of no sample, nor a one-sample line at an odd coordinate. 154 bytes |
 | The precinct fixture sits at (38, 26), past the first 16x16 precinct | At (6, 10) every resolution started in precinct 0, and the fixture tests still passed with the reader's precinct index made relative. Measured by mutation; see progress.md |
 | The overflow of the 32-bit inverse lifting on hostile magnitudes is not fixed here | It is the same at any origin, in code this branch does not edit, and a full fix edits the scalar tails inside `mod neon` and `mod avx2`. Reported for a follow-up issue |
+| The benchmark gate is reported with the spread measured around it | On a host loaded by other work the report showed functions the branch does not edit up to 47 % faster. A pass that cannot see a 10 % change is said to be one |
 
 ## Errors Encountered
 

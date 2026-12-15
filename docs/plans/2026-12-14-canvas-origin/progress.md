@@ -211,19 +211,100 @@ The plan is in `task_plan.md`, the evidence in `findings.md`.
 
 ### Phase 6: Benchmark, documentation, gates
 
-- **Status:** pending
+- **Status:** complete
 - Actions taken:
-  -
+  - Registered `transform/dwt53_inv_2048` (origin (0, 0)) and
+    `transform/dwt53_inv_2048_origin` (origin (1, 1), odd at all five levels), both through
+    `inverse_53_at`, scalar or SIMD lane by `config.simd` as `dwt53_fwd` does.
+  - `scripts/bench-ab.sh 0319cd17d58a --filter transform/` and `--filter htj2k/`, the merge
+    base against `53f582f`, 5 rounds each. Both exited 0: no row regressed, of 44 and of 72.
+    The compression ratio of every `htj2k/*` row equals the base's.
+  - The gate passed, but the run could not have seen a small regression, and its
+    "changes" are not speed-ups. The host was loaded by work outside this sandbox (load
+    average 23 to 32 on 24 cores while the only process here was the benchmark), and the
+    report shows each row in the round where the checkout did best. It gives
+    `transform/dwt53_fwd_2048` as 20 % to 47 % faster and `transform/dwt97_fwd_2048` as up to
+    37 % faster, two functions this branch does not edit, and every `htj2k/*` row as 3 % to
+    55 % faster, the encode rows (where the branch changes only how the writer asks for
+    its geometry) as much as the decode rows. From the records of rounds 1 to 4 of
+    the `htj2k/` run (round 5's were removed before they could be copied): the 288 pair
+    ratios of head to base run from 0.45 to 2.29 with a median of 0.97; inside one row the
+    ratio varies between rounds by a factor of 1.6 at the median and 3.3 at most; three
+    rows were slower in each of the four rounds, one of them an encode row.
+  - A second comparison, since the first resolves so little: the two binaries
+    `bench-ab.sh` had built, run in turn 24 times (the order swapped each time) on the four
+    `htj2k/*_decode_*` rows under `simd-53-ht`, 240 samples a side, the fastest sample
+    kept, which load from other work can only raise. Head over base: `plane_decode_1024`
+    5.946 ms over 5.943 ms (1.000), `labels_decode_1024` 6.592 over 6.517 (1.011),
+    `mask_decode_1024` 6.555 over 6.473 (1.013), `narrow_decode_16x32768` 4.509 over 4.572
+    (0.986). No slowdown of the decode beyond about 1 %, on this machine in this session.
+    This is not the gate's own figure and is not to be quoted as one.
+  - The new rows have no base. In that same run, SIMD lanes: 7.2 to 8.2 ms at the origin
+    and 7.5 to 7.9 ms at (1, 1); scalar lanes: 58 to 68 ms and 49 to 65 ms. Under this load
+    the two origins cannot be told apart, which is all these numbers say.
+  - Documentation: the four pages of the plan, plus a paragraph in `docs/usage/cli.md`
+    (what `--rect` counts from, and that `ndic inspect` prints a non-zero origin) and the
+    `Unreleased` section of `CHANGELOG.md` (the two features, and the breaking change to
+    `ndic_codestream::geometry`, recorded by hand as the previous breaking change was).
+    `codestream.md` still says "Malformed input never panics"; the finding of Phase 5 is an
+    exception to it in debug builds, at any origin, and the sentence is left for the fix.
+  - Gates, all run after the last source change: see the table below.
+  - Not run: the Python and TypeScript binding suites (they reach the reader through the
+    Rust core and CI runs them) and `scripts/ci/check-usage-docs.py` (no code block of a
+    usage page changed).
+  - The sandbox's volume reports no space for unprivileged users (305 GiB of 320 GiB
+    used, 15.5 GiB left to root, which this sandbox runs as). This sandbox holds about
+    5 GiB of it, all build cache. Nothing was deleted. The harness warned on several
+    commands; none failed.
 - Files created/modified:
-  -
+  - `bench/rs/ndic-bench-cli/src/workloads/htj2k.rs`
+  - `docs/architecture/codestream.md`, `range-access.md`, `wavelet-transform.md`
+  - `docs/development/test-data.md`, `docs/usage/cli.md`
+  - `CHANGELOG.md`
 
 ### Phase 7: Delivery
 
-- **Status:** pending
+- **Status:** in_progress (the pull request is opened by the workflow's pull-request stage)
 - Actions taken:
-  -
-- Files created/modified:
-  -
+  - Six commits on the branch, none pushed by this stage:
+    `feat(htj2k): 5/3 transform at an arbitrary canvas origin`,
+    `feat(codestream)!: decode single-tile codestreams at a non-zero canvas origin` (with the
+    `BREAKING CHANGE:` footer), `test(codestream): commit OpenJPH streams at a canvas
+    origin`, `bench(htj2k): time the 5/3 synthesis at the origin and at an odd origin`,
+    `docs: describe decoding at a canvas origin`, and the plan record.
+  - Every acceptance criterion but A14 is marked in task_plan.md with its evidence.
+
+### For the pull request
+
+What the description has to carry, from the task and from the plan review:
+
+- `Closes #36`.
+- The OpenJPH interop test **ran** here and did not skip: OpenJPH 0.33, commit `27f647d`,
+  built under `target/tools/openjph`. `cargo test -p ndic-codestream --test openjph_interop
+  -- --nocapture` printed no `skipping:` line and: "canvas origin: 49 ojph_compress streams
+  decoded bit-exactly, 123 decodes compared with OpenJPH 27f647d (full and -skip_res)",
+  "tile grid: 7 single-tile ojph_compress streams decoded bit-exactly, 17 decodes compared
+  with OpenJPH 27f647d", "several tiles: 4 ojph_compress streams refused as unsupported".
+  CI does not build OpenJPH, so there the test skips; CI decodes the four committed
+  OpenJPH streams instead (`tests/fixtures.rs`).
+- Tile-grid scope: a single tile is accepted at **any** tile-grid origin `SIZ` allows, which
+  is wider than the task's first wording ("tile-grid origin (0, 0) or equal to the image
+  origin"). That was decided at the plan review of 2026-12-15. `-image_offset {5,3}
+  -tile_offset {2,1}` decodes bit-exactly; `-tile_size {16,16}` is `Error::Unsupported`.
+- Still unsupported: several tiles (issue #37), component subsampling, irreversible (9/7)
+  streams, the J2K-1 block coder, more than one layer, PCRL or CPRL with explicit precinct
+  sizes. The writer encodes at the origin only. An index read from a chunk describes
+  planes at the origin.
+- Breaking for Rust callers of `ndic_codestream::geometry` (see the commit's footer and
+  `CHANGELOG.md`).
+- No `unsafe` added, nothing inside `mod neon` or `mod avx2` edited.
+- Benchmarks: `bench-ab.sh` reported no regression, on a machine too loaded to resolve a
+  small one (Phase 6 above). Quote no percentage from it.
+- A defect found and **not** fixed, for an issue of its own: a `QCD` exponent of 31
+  overflows the 32-bit lifting of the inverse transform, which panics in a debug build and
+  wraps in a release one, at any origin (Phase 5 above, and findings.md).
+- A second one noted at the plan stage, also not from this change: a hostile single-tile
+  `SIZ` with a huge extent reaches `vec![0; width * height]`.
 
 ## Test Results
 
@@ -270,6 +351,20 @@ Results of the implementation go below this line.
 | `dwt::inverse_53`, `dwt::simd::inverse_53` on a plane of 2^30, `i32::MAX`, `i32::MIN` | 8x8, 7x5, 300x3, one level, debug build | no panic | "attempt to add with overflow" in all 18 calls | fail, not from this branch, reported |
 | `cargo test -p ndic-codestream` | after Phase 5 | all pass | 56 lib, 6 canvas_origin, 7 roundtrip, 1 corpus, 6 fixtures, 3 malformed, 5 interop, 5 range_plans | pass |
 | `cargo test -p ndic-codestream --test openjph_interop -- --nocapture` | rerun after Phase 5 | no `skipping:` line | same three lines as above, 5 passed | pass |
+| `scripts/bench-ab.sh 0319cd17d58a --filter transform/` | merge base against `53f582f`, 5 rounds | exit 0 | exit 0; 44 rows, none regressed, 22 new | pass, on a loaded machine (Phase 6) |
+| `scripts/bench-ab.sh 0319cd17d58a --filter htj2k/` | same | exit 0 | exit 0; 72 rows, none regressed, ratios equal | pass, on a loaded machine (Phase 6) |
+| Base and head `ndic-bench` in turn, 24 times, fastest sample | the four `htj2k/*_decode_*` rows, `simd-53-ht` | head not slower | head over base 0.986 to 1.013 | pass |
+| `cargo fmt --all --check` | after Phase 6 | clean | clean | pass |
+| `cargo clippy --workspace --all-targets`, plain, with `--features ndic-zarr/zarrs,ndic-lift/serde`, and with `-- -D warnings` | after Phase 6 | no warning | no warning | pass |
+| `cargo test --workspace --features ndic-zarr/zarrs,ndic-lift/serde` | after Phase 6 | all pass | 320 passed, 0 failed, 36 targets | pass |
+| `cargo test -p ndic-codestream --test corpus_conformance -- --nocapture` | the fetched corpus | 7 bit-exact, the same 3 skipped | 7 bit-exact; skipped: 2 for YUV 4:2:0, 1 for "multi-tile codestreams (3x16 tiles)" | pass |
+| `cargo check -p ndic-zarr --target wasm32-unknown-unknown --features wasm` | after Phase 6 | builds | builds | pass |
+| `cargo check --no-default-features` for `ndic-htj2k` and `ndic-codestream` | after Phase 6 | builds | builds | pass |
+| `cargo doc --workspace --no-deps` | after Phase 6 | no new warning | 6 warnings, in `block/streams.rs`, `block/tables.rs`, `ndic-lift` and the `lift_97` line of `dwt/mod.rs`, all present at the merge base | pass |
+| `scripts/ci/check-docs-toc.py` | after the docs | OK | "OK — 38 pages, each listed once in the toc" | pass |
+| `scripts/ci/check-docs-links.py` | after the docs | no dead link | "no dead links; 4 of 122 link(s) unverified", the four on hosts that block or fail TLS here | pass |
+| `cd docs && npm ci && npm run check` | after the docs | exit 0 | exit 0; its 8 notices are about `rust-198` frontmatter keys and one implicit heading in `benchmarking.md` | pass |
+| `grep -rnw unsafe --include='*.rs' crates bindings bench` | head and merge base | same count | 13 and 13 | pass |
 
 ## Error Log
 
@@ -287,11 +382,11 @@ Results of the implementation go below this line.
 
 | Question | Answer |
 |----------|--------|
-| Where am I? | Phases 1 to 5 are complete. Phase 6 is next. |
-| Where am I going? | Phase 6 (benchmark rows, `bench-ab.sh`, documentation, gates) and Phase 7 (acceptance criteria, delivery) |
+| Where am I? | Phases 1 to 6 are complete and committed. Phase 7 waits for the pull request, which a later stage opens. |
+| Where am I going? | The workflow's review stages, then the pull request with the statements under "For the pull request" |
 | What's the goal? | Decode single-tile HT codestreams at a non-zero canvas origin bit-exactly as OpenJPH does, and close issue #36 |
 | What have I learned? | See findings.md |
-| What have I done? | The transform at an origin, the geometry on the reference grid, the reader, the range plans, the CLI line, the interop matrix and the committed fixtures. See the phases above. |
+| What have I done? | The transform at an origin, the geometry on the reference grid, the reader, the range plans, the CLI line, the interop matrix, the committed fixtures, the benchmark rows, the documentation and the gates. See the phases above. |
 
 ---
 
