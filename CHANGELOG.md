@@ -15,7 +15,12 @@
   `--precincts WxH[,WxH...]`, and `ndic inspect` prints the sizes in that form.
   Unset, which is the default, nothing changes: no member is written and every
   encoded byte is what it was. The reader also decodes explicit precincts under
-  the `PCRL` and `CPRL` progressions, which it refused before. See
+  the `PCRL` and `CPRL` progressions, which it refused before.
+  Before it enumerates the packet order, `Codestream::packet_index` compares
+  the packet count the header declares with the `PLT` entries, and
+  `Codestream::decode_to_resolution` checks that count against the body bytes
+  on hand, one byte at least per packet it must read. So a short stream that
+  declares a billion tiny precincts is refused, not allocated. See
   [Byte-Range Access](docs/architecture/range-access.md#precincts-measured-guidance-for-region-plans)
   for what the partition costs and saves, and the
   [`htj2k` specification](spec/codecs/htj2k/README.md) for the rules.
