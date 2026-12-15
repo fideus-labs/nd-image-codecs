@@ -58,11 +58,14 @@
 
   Precincts of a few samples a side make a packet every few samples. One
   tile-part's `PLT` indexes at most 16,639,744 packets, so `encode_image`
-  refuses a stream with more before coding it when `emit_tlm_plt` is set. The
-  `htj2k` codec stores such a chunk plane instead of failing the write. It
-  also stores, without coding, a plane whose packets alone, at one byte each
-  and two with the index, reach the plane's sample bytes, as coding would
-  have, and refuses such a plane past the HT datapath, as coding would have.
+  refuses a stream with more before coding it when `emit_tlm_plt` is set, and
+  after coding it a stream of fewer packets whose two-byte entries outgrow the
+  `PLT` segments. The new `ndic_codestream::encode_image_if_indexable` returns
+  `None` for either case instead. With it, the `htj2k` codec stores such a
+  chunk plane instead of failing the write. It also stores, without coding, a
+  plane whose packets alone, at one byte each and two with the index, reach
+  the plane's sample bytes, as coding would have, and refuses such a plane
+  past the HT datapath, as coding would have.
   `ndic_codestream::packet_count` and `MAX_INDEXED_PACKETS` expose the count
   and the bound, and `writer::check_datapath`, now public, the sample-depth
   check.

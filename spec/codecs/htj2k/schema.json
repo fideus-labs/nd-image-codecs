@@ -36,7 +36,37 @@
           }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "$comment": "The repeat rule carries a lone precincts entry to every resolution. Only an explicit xy_levels of 0 (it defaults to 5) leaves resolution 0 alone, where a side of 1 is allowed, and it allows a single entry. The length bound for other level counts, xy_levels + 1 entries, is the codecs' to check.",
+      "if": {
+        "properties": {
+          "xy_levels": {
+            "const": 0
+          }
+        },
+        "required": ["xy_levels"]
+      },
+      "then": {
+        "properties": {
+          "precincts": {
+            "maxItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "precincts": {
+            "if": {
+              "maxItems": 1
+            },
+            "then": {
+              "items": {
+                "$ref": "#/$defs/precinct"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "required": ["name"],

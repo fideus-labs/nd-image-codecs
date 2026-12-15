@@ -7,7 +7,8 @@
 //!
 //! A chunk's trailing two dimensions are the 2D plane `(y, x)`; each plane
 //! becomes an independent single-component RPCL Part 1/15 codestream via
-//! [`ndic_codestream::writer::encode_image_with_depth`]. Every plane
+//! [`ndic_codestream::writer::encode_image_if_indexable`], or is stored when
+//! coding would not shrink it or the index cannot hold its packets. Every plane
 //! declares its **actual** dynamic range in `Ssiz` (not the storage dtype's
 //! nominal width), which is what lets the `int32` coefficient planes
 //! `nd_lift` hands down fit the 32-bit HT datapath. The chunk layout and
@@ -20,7 +21,7 @@ use ndic_core::{
 use ndic_codestream::container::{ChunkHeader, PlaneEntry, StoredPlane};
 use ndic_codestream::reader::Codestream;
 use ndic_codestream::writer::{
-    MAX_INDEXED_PACKETS, check_datapath, encode_image_with_depth, packet_count, sample_depth,
+    check_datapath, encode_image_if_indexable, packet_count, sample_depth,
 };
 
 /// The `htj2k` codec `configuration` object (Zarr v3), shared verbatim by
@@ -320,7 +321,7 @@ pub fn narrow_samples(samples: &[i32], dtype: SampleType, out: &mut Vec<u8>) -> 
 /// `(y, x)`) into the `htj2k` container.
 ///
 /// A plane is stored rather than coded when its codestream would be at least as long, or when
-/// its precincts give more packets than the index can hold.
+/// the index cannot hold its packet lengths.
 ///
 /// # Errors
 /// [`Error::InvalidArgument`] on geometry/byte-length mismatches,
@@ -365,21 +366,23 @@ pub fn encode_chunk(
         // Widened either way: it refuses the data types and samples `htj2k` cannot read back.
         let samples = widen_plane(raw, dtype)?;
         let depth = sample_depth(&samples, signed);
-        if !coded {
+        // `None` when the codestream would be no shorter, or the index cannot hold its packets.
+        let stream = if coded {
+            let plane = CoeffPlane::new(&samples, width, height)?;
+            encode_image_if_indexable(&[plane], depth, signed, &params)
+                .map_err(in_plane)?
+                .filter(|stream| stream.len() < stored_len)
+        } else {
+            None
+        };
+        if let Some(stream) = stream {
+            planes.push((stream, false));
+        } else {
             // The writer's sample-depth bound, which a reduced-resolution read of the stored
-            // plane relies on, so the shortcut refuses what coding would have refused.
+            // plane relies on, so a plane that is not coded is refused as coding refuses it.
             check_datapath(config.xy_levels, depth).map_err(in_plane)?;
             planes.push((store_plane(raw, dtype), true));
             any_stored = true;
-            continue;
-        }
-        let plane = CoeffPlane::new(&samples, width, height)?;
-        let stream = encode_image_with_depth(&[plane], depth, signed, &params).map_err(in_plane)?;
-        if stream.len() >= stored_len {
-            planes.push((store_plane(raw, dtype), true));
-            any_stored = true;
-        } else {
-            planes.push((stream, false));
         }
     }
 
@@ -424,17 +427,17 @@ pub fn encode_chunk(
 /// coding, against storing it.
 ///
 /// Every packet takes a header byte, and with the index a `PLT` byte too, so the packet count
-/// alone can show that the codestream would not be shorter than the stored plane, or that the
-/// index could not hold its packets ([`MAX_INDEXED_PACKETS`], which the writer refuses). Either
-/// way the plane is stored without coding it; the first gives the bytes coding would have, as
-/// such a codestream is discarded. Only tiny precincts do either.
+/// alone can show that the codestream would not be shorter than the stored plane. Such a plane
+/// is stored without coding it, which gives the bytes coding would have, as such a codestream
+/// is discarded. Only tiny precincts do this. (That the index cannot hold the packets is the
+/// writer's to say: [`encode_image_if_indexable`] returns `None` before it codes a block when
+/// the count alone shows it.)
 ///
 /// The packets are weighed against the raw samples, not the stored plane: its
 /// [`StoredPlane::HEADER_LEN`] bytes are matched by the `SOC` and `EOC` markers every
 /// codestream carries besides its packets.
 fn worth_coding(packets: usize, index: bool, raw_len: usize) -> bool {
-    !(index && packets > MAX_INDEXED_PACKETS)
-        && packets.saturating_mul(1 + usize::from(index)) < raw_len
+    packets.saturating_mul(1 + usize::from(index)) < raw_len
 }
 
 /// A stored plane of one plane's native-endian `dtype` elements.
@@ -610,6 +613,7 @@ pub(crate) fn chunk_refusal(span: (i32, i32), dtype: SampleType, refused: Error)
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndic_codestream::writer::{MAX_INDEXED_PACKETS, encode_image_with_depth};
 
     /// A reduced-resolution level derived from an `htj2k`-only `int16` array. A signed plane is
     /// not clamped at a reduced resolution, so samples at the type's limits beside a sharp edge
@@ -976,12 +980,9 @@ mod tests {
     }
 
     #[test]
-    fn coding_is_skipped_at_the_packet_bounds() {
-        const MAX: usize = MAX_INDEXED_PACKETS;
-        // The index holds `MAX` packets and not one more; without it there is no such bound.
-        assert!(worth_coding(MAX, true, usize::MAX));
-        assert!(!worth_coding(MAX + 1, true, usize::MAX));
-        assert!(worth_coding(MAX + 1, false, usize::MAX));
+    fn coding_is_skipped_at_the_size_floor() {
+        // What the index can hold is the writer's to say, not this bound's.
+        assert!(worth_coding(MAX_INDEXED_PACKETS + 1, true, usize::MAX));
         // At least two bytes a packet with the index, one without, against the raw sample
         // bytes (the stored plane's header is matched by the codestream's `SOC` and `EOC`).
         assert!(!worth_coding(1000, true, 2000));
@@ -994,9 +995,12 @@ mod tests {
     #[test]
     fn a_plane_the_index_cannot_hold_is_stored_without_coding() {
         // 4096 x 4096 samples at 1 x 1 precincts and no levels: 16,777,216 packets, past the
-        // 16,639,744 the PLT segments of one tile-part hold. The writer refuses that stream, so
-        // the chunk stores the plane rather than failing the write. In uint32 the samples are
-        // twice the packets' two bytes each, so only the index bound stores it.
+        // 16,639,744 the PLT segments of one tile-part hold. The writer turns that stream down
+        // before it codes a block, so the chunk stores the plane rather than failing the write.
+        // In uint32 the samples are twice the packets' two bytes each, so only the index bound
+        // stores it. (Fewer packets can need more segments too, when enough of them take
+        // two-byte entries; the writer's unit tests cover that, and the chunk takes the same
+        // `None`.)
         let (h, w) = (4096, 4096);
         let shape = [1, h, w];
         let config = Htj2kConfig {
@@ -1007,12 +1011,18 @@ mod tests {
         let params = config.encode_params().unwrap();
         let packets = packet_count(w, h, 1, &params).unwrap();
         assert!(packets > MAX_INDEXED_PACKETS);
-        assert!(worth_coding(packets, false, h * w * 4));
-        assert!(!worth_coding(packets, true, h * w * 4));
+        assert!(worth_coding(packets, true, h * w * 4));
 
         let bytes: Vec<u8> = (0..h * w)
             .flat_map(|i| u32::try_from(i % 4099).unwrap().to_ne_bytes())
             .collect();
+        let samples = widen_plane(&bytes, SampleType::U32).unwrap();
+        let plane = CoeffPlane::new(&samples, w, h).unwrap();
+        let depth = sample_depth(&samples, false);
+        assert_eq!(
+            encode_image_if_indexable(&[plane], depth, false, &params).unwrap(),
+            None
+        );
         let chunk = encode_chunk(&bytes, &shape, SampleType::U32, &config).unwrap();
         assert_eq!(chunk[4], ndic_codestream::container::VERSION_STORED);
         let (header, ranges) = plane_ranges(&chunk).unwrap();

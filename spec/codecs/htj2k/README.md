@@ -137,11 +137,14 @@ grow with their count. [Range access](https://github.com/fideus-labs/nd-image-co
 has measurements.
 
 The reference encoder writes each plane as one tile-part, whose 256 `PLT`
-segments hold at most 16,639,744 packet lengths. The reference codec stores a
-plane without coding it when the packet count alone rules a shorter
-codestream out: more packets than that with `index` set, or so many that
-their minimum bytes, one each and two with `index`, reach the plane's sample
-bytes (the `SOC` and `EOC` markers of the codestream match the stored plane's
+segments hold at most 16,639,744 packet lengths, and fewer when packets of 128
+bytes or more take entries of two bytes or more. With `index` set, the
+reference codec stores a plane whose packet lengths those segments cannot
+hold. When the packet count alone shows it, more packets than 16,639,744, the
+plane is stored without coding it. Otherwise only coding shows it. The codec
+also stores a plane without coding it when its packets are so many that their
+minimum bytes, one each and two with `index`, reach the plane's sample bytes
+(the `SOC` and `EOC` markers of the codestream match the stored plane's
 four-byte header). Only precincts of one or two samples a side come near
 either bound, and the first only on a plane of many millions of samples. A
 plane stored this way is held to the sample range coding it would accept, so
