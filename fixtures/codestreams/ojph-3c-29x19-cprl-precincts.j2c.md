@@ -14,7 +14,7 @@ where the OpenJPH tools are not built. Decoded by `crates/ndic-codestream/tests/
   precincts, so the stream holds 3 × 29 = 87 packets. No `TLM` or `PLT`.
 - **Produced by**: OpenJPH 0.33.0 (commit `27f647d`), from a binary PPM of the image above:
   `ojph_compress -i img.ppm -o ojph-3c-29x19-cprl-precincts.j2c -reversible true
-  -num_decomps 3 -prog_order CPRL -precincts {4,4},{4,8},{8,4} -colour_trans false`.
+  -num_decomps 3 -prog_order CPRL -precincts '{4,4},{4,8},{8,4}' -colour_trans false`.
 
 ## Byte regions
 

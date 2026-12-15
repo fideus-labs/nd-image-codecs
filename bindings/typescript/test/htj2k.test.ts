@@ -316,9 +316,37 @@ describe.skipIf(!wasmBuilt)("Htj2k WASM core", () => {
     }
   });
 
-  it("has the core refuse a precinct list the class was not asked about", async () => {
-    // The WASM core applies the same rules at encode time. The class checks at
-    // creation, so reach the core with a configuration changed afterwards.
+  it("has the core refuse a precinct list the class never checked", async () => {
+    // The class checks precincts before it calls the core, so call the WASM
+    // export directly: the Rust codec must apply the same rules on its own.
+    const mod = await import("../src/wasm/ndic_zarr.js");
+    await mod.default({
+      module_or_path: readFileSync(
+        fileURLToPath(new URL("../src/wasm/ndic_zarr_bg.wasm", import.meta.url)),
+      ),
+    });
+    const encode = (configuration: Record<string, unknown>) =>
+      mod.htj2k_encode(
+        new Uint8Array(512),
+        Uint32Array.from([16, 16]),
+        "uint16",
+        JSON.stringify({ reversible: true, progression: "RPCL", index: true, ...configuration }),
+      );
+    expect(() =>
+      encode({
+        xy_levels: 0,
+        precincts: [
+          [16, 16],
+          [16, 16],
+        ],
+      }),
+    ).toThrow(/precincts has 2 entries, but xy_levels = 0 gives 1 resolution/);
+    expect(() => encode({ xy_levels: 2, precincts: [[16, 24]] })).toThrow(/power of two/);
+    // The same call with a valid list is coded, so the refusals are the rules'.
+    expect(encode({ xy_levels: 2, precincts: [[16, 16]] })[4]).toBe(1);
+  });
+
+  it("checks a precinct list changed after creation again before encoding", async () => {
     const codec = Htj2k.fromConfig(
       { name: "htj2k", configuration: { xy_levels: 2, precincts: [[16, 16]] } },
       { shape: [16, 16], dtype: "uint16" },

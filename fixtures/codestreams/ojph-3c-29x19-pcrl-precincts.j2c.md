@@ -15,7 +15,7 @@ and CI does not build them. Decoded by `crates/ndic-codestream/tests/fixtures.rs
   holds 3 × 3 × 12 = 108 packets. No `TLM` or `PLT`.
 - **Produced by**: OpenJPH 0.33.0 (commit `27f647d`), from a binary PPM of the image above:
   `ojph_compress -i img.ppm -o ojph-3c-29x19-pcrl-precincts.j2c -reversible true
-  -num_decomps 2 -prog_order PCRL -precincts {2,2},{4,4},{8,8} -colour_trans false`.
+  -num_decomps 2 -prog_order PCRL -precincts '{2,2},{4,4},{8,8}' -colour_trans false`.
 
 ## Byte regions
 

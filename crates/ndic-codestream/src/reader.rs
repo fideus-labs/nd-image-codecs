@@ -379,6 +379,18 @@ impl<'a> Codestream<'a> {
         )
     }
 
+    /// Packets of resolutions `0..=max_res` across all components, counted
+    /// from the precinct grids without enumerating them (saturating).
+    fn packets_through(&self, max_res: u8) -> usize {
+        (0..=max_res)
+            .map(|r| {
+                let (nx, ny) = self.precinct_grid(r);
+                nx.saturating_mul(ny)
+            })
+            .fold(0usize, usize::saturating_add)
+            .saturating_mul(self.siz.comps.len())
+    }
+
     /// Reconstructs the packet index purely from `TLM`/`PLT` — no packet
     /// header is decoded.
     ///
@@ -404,6 +416,26 @@ impl<'a> Codestream<'a> {
                 }
                 off += len as usize;
             }
+        }
+
+        // Compare counts before enumerating: a header of a few bytes can
+        // declare a billion 1x1 precincts, and the sequence would be
+        // allocated in full before a short `PLT` was noticed.
+        let listed: usize = self.tile_parts.iter().map(|tp| tp.plt.len()).sum();
+        let expected = self.packets_through(self.cod.decomps);
+        if listed != expected {
+            let at = self
+                .tile_parts
+                .first()
+                .map_or(self.data.len(), |tp| tp.body.start);
+            return Err(err(
+                at,
+                if listed > expected {
+                    "PLT lists more packets than expected"
+                } else {
+                    "PLT covers fewer packets than expected"
+                },
+            ));
         }
 
         let order = self.packet_sequence();
@@ -475,6 +507,14 @@ impl<'a> Codestream<'a> {
                 Cow::Owned(body)
             }
         };
+
+        // Every packet is at least one byte (the empty-packet bit), and the
+        // packets of resolutions `0..=max_res` must all be on hand, prefix or
+        // not. Checking that first keeps a short header that declares a
+        // huge precinct grid from driving the plane and sequence allocations.
+        if self.packets_through(max_res) > body.len() {
+            return Err(err(body.len(), "packet body truncated"));
+        }
 
         let mut planes = alloc::vec![alloc::vec![0i32; width * height]; ncomps];
         let (cbw_n, cbh_n) = self.cod.cb_size();
