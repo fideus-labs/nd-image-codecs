@@ -3,10 +3,10 @@
 //!
 //! Supported scope: single tile anchored at the canvas origin, HT blocks,
 //! one quality layer, reversible 5/3, maximal or explicit precincts under
-//! any of the five progression orders, unsigned components of up to 31
-//! bits (the samples decode to `i32`). Multi-component streams decode
-//! independently, with the reversible colour transform (RCT) inverted when
-//! `COD` signals it.
+//! any of the five progression orders. Decoding takes unsigned components of
+//! up to 31 bits (the samples decode to `i32`); the packet index takes any
+//! depth. Multi-component streams decode independently, with the reversible
+//! colour transform (RCT) inverted when `COD` signals it.
 
 extern crate alloc;
 
@@ -409,14 +409,6 @@ impl<'a> Codestream<'a> {
                 message: "multiple quality layers".into(),
             });
         }
-        // Samples decode to `i32`. A signed sample is its coefficient, which the QCD datapath
-        // bound keeps in range; an unsigned one is raised by half its range, so past 31 bits it
-        // would not fit.
-        if self.siz.comps.iter().any(|c| !c.signed && c.depth > 31) {
-            return Err(Error::Unsupported {
-                message: "unsigned components deeper than 31 bits".into(),
-            });
-        }
         Ok(())
     }
 
@@ -545,6 +537,15 @@ impl<'a> Codestream<'a> {
     #[allow(clippy::too_many_lines, clippy::similar_names)]
     pub fn decode_to_resolution(&self, max_res: u8) -> Result<Decoded> {
         self.check_supported()?;
+        // Samples decode to `i32`. A signed sample is its coefficient, which the QCD datapath
+        // bound keeps in range; an unsigned one is raised by half its range, so past 31 bits it
+        // would not fit. Only the samples are limited: the packet index and the range plans
+        // built on it never restore one, so they serve such a stream.
+        if self.siz.comps.iter().any(|c| !c.signed && c.depth > 31) {
+            return Err(Error::Unsupported {
+                message: "unsigned components deeper than 31 bits".into(),
+            });
+        }
         let max_res = max_res.min(self.cod.decomps);
         let levels = self.cod.decomps;
         let width = self.siz.xsiz as usize;

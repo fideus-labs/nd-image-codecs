@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use ndic_codestream::{Codestream, encode_image, jph};
+use ndic_codestream::{Codestream, RangeIndex, encode_image, jph};
 use ndic_core::{CoeffPlane, EncodeParams, SampleType};
 
 fn fixture(name: &str) -> PathBuf {
@@ -184,5 +184,38 @@ fn ojph_streams_with_unsigned_components_past_31_bits_are_refused() {
         let raised: Vec<i32> = image[0].iter().map(|&s| s - 128 + (1 << 30)).collect();
         assert_eq!(dec.comps[0], raised, "{name}");
         assert_eq!(dec.comps[1..], image[1..], "{name}");
+    }
+}
+
+/// Only decoding is limited to unsigned depths of 31 bits: the packet index and the range plans
+/// built on it read `TLM`/`PLT` and the precinct geometry, never a sample. With the tiny
+/// fixture's `Ssiz` raised to 32 bits, and to the 38 `SIZ` allows, the spans and a plan are
+/// those of the 8-bit stream, while decoding is refused.
+#[test]
+fn unsigned_components_past_31_bits_keep_their_packet_index() {
+    let mut bytes = std::fs::read(fixture("tiny-gradient-8x8.j2c")).expect("fixture present");
+    let cs = Codestream::parse(&bytes).expect("parse");
+    let spans = cs.packet_index().expect("index");
+    let plan = RangeIndex::from_codestream(&cs)
+        .and_then(|index| index.thumbnail(4))
+        .expect("plan");
+    // `Ssiz` of the one component follows `SOC` and the 40 fixed bytes of `SIZ`.
+    assert_eq!(bytes[42], 0x07, "unsigned 8-bit");
+    for (ssiz, depth) in [(31, 32), (37, 38)] {
+        bytes[42] = ssiz;
+        let cs = Codestream::parse(&bytes).expect("parse");
+        assert_eq!(cs.siz.comps[0].depth, depth);
+        assert_eq!(cs.packet_index().expect("index"), spans, "depth {depth}");
+        let deep_plan = RangeIndex::from_codestream(&cs)
+            .and_then(|index| index.thumbnail(4))
+            .expect("plan");
+        assert_eq!(deep_plan.ranges, plan.ranges, "depth {depth}");
+        for decoded in [cs.decode(), cs.decode_to_resolution(0)] {
+            let message = decoded.unwrap_err().to_string();
+            assert!(
+                message.contains("unsigned components deeper than 31 bits"),
+                "depth {depth}: {message}"
+            );
+        }
     }
 }
