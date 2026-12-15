@@ -28,6 +28,10 @@ pub const COM: u16 = 0xFF64;
 pub const TLM: u16 = 0xFF55;
 /// Packet lengths, tile-part header.
 pub const PLT: u16 = 0xFF58;
+/// Packed packet headers, main header (read only to refuse them).
+pub const PPM: u16 = 0xFF60;
+/// Packed packet headers, tile-part header (read only to refuse them).
+pub const PPT: u16 = 0xFF61;
 /// Start of tile-part.
 pub const SOT: u16 = 0xFF90;
 /// Start of packet (optional, in-bitstream).
