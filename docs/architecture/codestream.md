@@ -31,17 +31,18 @@ packet interleaving; the codec defaults to **RPCL** so all packets of resolution
 
 A **precinct** is a rectangle of one resolution, and the code-blocks inside it
 travel in one packet. By default a precinct is 32768 samples a side, so each
-resolution of a chunk-sized plane is a single precinct and a single packet. The
-`htj2k` codec's `precincts` member sets a size per resolution, as `[width,
-height]` in samples, coarsest resolution first. The writer then sets `Scod`
-bit 0 and writes one byte per resolution after the wavelet field, `PPx` in the
-low nibble and `PPy` in the high one, each the base-2 logarithm of a side: a
-256×256 precinct is `0x88`. Above resolution 0 a precinct covers half its size
-in each of the three subbands, and a code-block is never larger than that, so
-a precinct smaller than twice the code-block makes the blocks smaller. With
-RPCL, a resolution's packets follow each other in raster order of their
-precincts. The measured cost and benefit are in
-[byte-range access](./range-access.md#precincts-measured-guidance-for-region-plans).
+resolution no more than 32768 samples a side is a single precinct and a single
+packet; a larger one is several. The `htj2k` codec's `precincts` member sets a
+size per resolution, as `[width, height]` in samples, coarsest resolution
+first. The writer then sets `Scod` bit 0 and writes one byte per resolution
+after the wavelet field, `PPx` in the low nibble and `PPy` in the high one,
+each the base-2 logarithm of a side: a 256×256 precinct is `0x88`. Above
+resolution 0 a precinct covers half its size in each of the three subbands, and
+a code-block is never larger than that, so a precinct smaller than twice the
+code-block makes the blocks smaller. With RPCL, a resolution's packets follow
+each other in raster order of their precincts. The measured cost and benefit
+are in [byte-range
+access](./range-access.md#precincts-measured-guidance-for-region-plans).
 
 ## Markers emitted
 

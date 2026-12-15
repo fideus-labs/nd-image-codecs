@@ -77,7 +77,9 @@ def check_precincts(
             )
         pairs.append([int(entry[0]), int(entry[1])])
 
-    resolutions = xy_levels + 1
+    # `int` first: under NumPy 1.x, a `np.uint64` plus a Python `int` is a float, which
+    # `range` refuses.
+    resolutions = int(xy_levels) + 1
     if len(pairs) > resolutions:
         if lowered is not None:
             requested, height, width = lowered

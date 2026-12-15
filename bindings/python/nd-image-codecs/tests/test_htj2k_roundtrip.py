@@ -484,6 +484,16 @@ def test_valid_precinct_edge_cases_are_accepted() -> None:
     assert Htj2kCodec(precincts=full).to_dict()["configuration"]["precincts"] == full
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.int64, np.uint64])
+def test_a_numpy_level_count_is_checked_as_an_integer(dtype: type) -> None:
+    # Under NumPy 1.x, `np.uint64(2) + 1` is a float, which `range` refuses.
+    from nd_image_codecs._precincts import check_precincts
+
+    assert check_precincts([[8, 8]], dtype(2)) == [[8, 8]]
+    with pytest.raises(ValueError, match="gives 3 resolutions"):
+        check_precincts([[8, 8]] * 4, dtype(2))
+
+
 @needs_native
 def test_the_native_encoder_refuses_invalid_precincts_too() -> None:
     """The core applies the same rules at encode time, with the same words."""
