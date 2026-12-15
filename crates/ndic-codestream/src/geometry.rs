@@ -3,7 +3,10 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
+use alloc::collections::BinaryHeap;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 
 use ndic_htj2k::dwt::level_dims;
 
@@ -181,48 +184,78 @@ pub fn packet_sequence(
     grid: impl Fn(u8) -> (usize, usize),
     exp: impl Fn(u8) -> (u8, u8),
 ) -> Vec<(usize, u8, usize, usize)> {
-    let mut order = Vec::new();
-    // Resolution-major raster of each resolution's precincts, with component inside or outside
-    // the position loop.
-    for r in 0..=levels {
-        let (npx, npy) = grid(r);
-        if progression == 2 {
-            // RPCL: resolution, position, component.
-            for py in 0..npy {
-                for px in 0..npx {
-                    for c in 0..ncomps {
-                        order.push((c, r, px, py));
-                    }
-                }
-            }
-        } else {
-            // LRCP/RLCP with one layer: resolution, component, position. PCRL/CPRL are sorted
-            // below.
-            for c in 0..ncomps {
-                for py in 0..npy {
-                    for px in 0..npx {
-                        order.push((c, r, px, py));
-                    }
-                }
-            }
-        }
+    packet_visits(progression, ncomps, levels, grid, exp).collect()
+}
+
+/// [`packet_sequence`] one packet at a time: the same packets in the same order, generated as
+/// they are visited, so a reader that stops early never holds the packets it does not reach.
+///
+/// The position-major orders merge the raster of each component's resolutions by precinct
+/// origin, holding one pending packet per component and resolution. A raster runs through
+/// origins in increasing order and no two packets share a sort key, so the merge visits them
+/// in sorted order.
+pub fn packet_visits<'a>(
+    progression: u8,
+    ncomps: usize,
+    levels: u8,
+    grid: impl Fn(u8) -> (usize, usize) + 'a,
+    exp: impl Fn(u8) -> (u8, u8),
+) -> Box<dyn Iterator<Item = (usize, u8, usize, usize)> + 'a> {
+    if !matches!(progression, 3 | 4) {
+        // Resolution-major raster of each resolution's precincts, with component inside
+        // (RPCL: resolution, position, component) or outside (LRCP/RLCP with one layer:
+        // resolution, component, position) the position loop.
+        let rpcl = progression == 2;
+        return Box::new((0..=levels).flat_map(move |r| {
+            let (npx, npy) = grid(r);
+            let [n0, n1, n2] = if rpcl {
+                [npy, npx, ncomps]
+            } else {
+                [ncomps, npy, npx]
+            };
+            (0..n0).flat_map(move |i| {
+                (0..n1).flat_map(move |j| {
+                    (0..n2).map(move |k| if rpcl { (k, r, j, i) } else { (i, r, k, j) })
+                })
+            })
+        }));
     }
-    let origin = |r: u8, px: usize, py: usize| {
-        let (ppx, ppy) = exp(r);
-        let scale = |pp: u8| u32::from(pp) + u32::from(levels - r);
-        (
-            (py as u64) << scale(ppy).min(63),
-            (px as u64) << scale(ppx).min(63),
-        )
+    // The reference-grid shifts of each resolution's precinct origins.
+    let shifts: Vec<(u32, u32)> = (0..=levels)
+        .map(|r| {
+            let (ppx, ppy) = exp(r);
+            let scale = |pp: u8| (u32::from(pp) + u32::from(levels - r)).min(63);
+            (scale(ppx), scale(ppy))
+        })
+        .collect();
+    let grids: Vec<(usize, usize)> = (0..=levels).map(&grid).collect();
+    let pcrl = progression == 3;
+    // PCRL: position, component, resolution. CPRL: component, position, resolution.
+    let key = move |(c, r, px, py): (usize, u8, usize, usize)| {
+        let (sx, sy) = shifts[usize::from(r)];
+        let (oy, ox) = ((py as u64) << sy, (px as u64) << sx);
+        let (c, r) = (c as u64, u64::from(r));
+        if pcrl { (oy, ox, c, r) } else { (c, oy, ox, r) }
     };
-    match progression {
-        // PCRL: position, component, resolution.
-        3 => order.sort_by_key(|&(c, r, px, py)| (origin(r, px, py), c, r)),
-        // CPRL: component, position, resolution.
-        4 => order.sort_by_key(|&(c, r, px, py)| (c, origin(r, px, py), r)),
-        _ => {}
-    }
-    order
+    let mut pending: BinaryHeap<_> = (0..ncomps)
+        .flat_map(|c| (0..=levels).map(move |r| (c, r, 0, 0)))
+        .filter(|&(_, r, _, _)| grids[usize::from(r)].0 > 0 && grids[usize::from(r)].1 > 0)
+        .map(|packet| Reverse((key(packet), packet)))
+        .collect();
+    Box::new(core::iter::from_fn(move || {
+        let Reverse((_, packet)) = pending.pop()?;
+        let (c, r, px, py) = packet;
+        let (npx, npy) = grids[usize::from(r)];
+        let next = if px + 1 < npx {
+            (c, r, px + 1, py)
+        } else {
+            (c, r, 0, py + 1)
+        };
+        if next.3 < npy {
+            pending.push(Reverse((key(next), next)));
+        }
+        Some(packet)
+    }))
 }
 
 /// Effective code-block size within a resolution: the nominal size, capped
@@ -388,6 +421,74 @@ mod tests {
                 (0, 0, 3, 0),
             ]
         );
+    }
+
+    /// The order as T.800 §B.12 states it, collected and sorted: what [`packet_visits`]
+    /// generates lazily must equal it packet for packet.
+    fn sorted_sequence(
+        progression: u8,
+        ncomps: usize,
+        levels: u8,
+        grid: impl Fn(u8) -> (usize, usize),
+        exp: impl Fn(u8) -> (u8, u8),
+    ) -> Vec<(usize, u8, usize, usize)> {
+        let mut order = Vec::new();
+        for r in 0..=levels {
+            let (npx, npy) = grid(r);
+            for c in 0..ncomps {
+                for py in 0..npy {
+                    for px in 0..npx {
+                        order.push((c, r, px, py));
+                    }
+                }
+            }
+        }
+        let origin = |r: u8, px: usize, py: usize| {
+            let (ppx, ppy) = exp(r);
+            let scale = |pp: u8| u32::from(pp) + u32::from(levels - r);
+            ((py as u64) << scale(ppy), (px as u64) << scale(ppx))
+        };
+        match progression {
+            2 => order.sort_by_key(|&(c, r, px, py)| (r, py, px, c)),
+            3 => order.sort_by_key(|&(c, r, px, py)| (origin(r, px, py), c, r)),
+            4 => order.sort_by_key(|&(c, r, px, py)| (c, origin(r, px, py), r)),
+            _ => {}
+        }
+        order
+    }
+
+    #[test]
+    fn lazy_visits_equal_the_sorted_order() {
+        let lists: [&[(u8, u8)]; 5] = [
+            &[(15, 15)],
+            &[(1, 1), (1, 1), (2, 2), (3, 3)],
+            &[(2, 2), (2, 3), (3, 2), (1, 4)],
+            &[(0, 0), (1, 1), (1, 1), (1, 1)],
+            &[(4, 4), (3, 3), (2, 2), (1, 1)],
+        ];
+        for (width, height) in [(1, 1), (7, 3), (29, 19), (64, 64), (100, 37), (3, 90)] {
+            for levels in 0..=3u8 {
+                for list in lists {
+                    let exp = |r: u8| list[usize::from(r).min(list.len() - 1)];
+                    let grid = |r: u8| {
+                        let (ppx, ppy) = exp(r);
+                        precinct_grid(width, height, levels, r, ppx, ppy)
+                    };
+                    for progression in 0..=4 {
+                        for ncomps in [1, 3] {
+                            let want = sorted_sequence(progression, ncomps, levels, grid, exp);
+                            assert_eq!(
+                                packet_visits(progression, ncomps, levels, grid, exp)
+                                    .collect::<Vec<_>>(),
+                                want,
+                                "{width}x{height} L{levels} {list:?} prog {progression} \
+                                 c{ncomps}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

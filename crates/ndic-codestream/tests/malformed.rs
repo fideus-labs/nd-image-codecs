@@ -110,3 +110,62 @@ fn a_short_plt_under_a_huge_precinct_grid_is_refused_without_enumerating() {
         }
     }
 }
+
+/// The same attack on a stream with several resolutions, where the one asked for is cheap and
+/// a finer one declares the huge grid: five levels over a 32768 x 32768 canvas, maximal
+/// precincts below resolution 5 and 2 x 2 precincts at it, 268,435,461 packets in all.
+/// Resolution 0 needs one packet, which the short body holds, so only the count of every
+/// packet against the declared body refuses it, before the planes are allocated. A prefix whose
+/// `Psot` does declare a body that long decodes resolution 0 under every progression,
+/// allocating that resolution's 1024 x 1024 alone and visiting only the packets it needs.
+#[test]
+fn a_short_stream_whose_finer_resolution_declares_a_huge_grid_is_refused() {
+    use ndic_core::ProgressionOrder as P;
+    // Zeros after the level shift, so every packet is empty and reads the same at any size.
+    let samples = [128i32; 64 * 64];
+    let plane = CoeffPlane::new(&samples, 64, 64).unwrap();
+    for progression in [P::Lrcp, P::Rlcp, P::Rpcl, P::Pcrl, P::Cprl] {
+        let mut precincts = vec![[32768, 32768]; 5];
+        precincts.push([2, 2]);
+        let params = EncodeParams {
+            xy_levels: 5,
+            precincts,
+            progression,
+            ..EncodeParams::default()
+        };
+        let mut m = encode_image(&[plane], SampleType::U8, &params).expect("encode");
+        let siz_payload = 6usize; // SOC(2) + marker(2) + Lsiz(2)
+        for at in [2, 6, 18, 22] {
+            m[siz_payload + at..siz_payload + at + 4].copy_from_slice(&32768u32.to_be_bytes());
+        }
+        let cs = Codestream::parse(&m).expect("headers parse");
+        assert!(m.len() < 4096, "{}", m.len());
+        for message in [cs.decode(), cs.decode_to_resolution(0)].map(|r| r.unwrap_err().to_string())
+        {
+            assert!(
+                message.contains("packet body truncated"),
+                "{progression:?}: {message}"
+            );
+        }
+
+        // `Psot` raised to declare a 512 MiB tile-part, a byte a packet and more: the prefix
+        // of a stream that long. The bytes on hand hold resolution 0's packet.
+        let sot = cs.first_tile_offset;
+        m[sot + 6..sot + 10].copy_from_slice(&0x2000_0000u32.to_be_bytes());
+        let prefix = Codestream::parse_prefix(&m).expect("prefix parses");
+        let decoded = prefix
+            .decode_to_resolution(0)
+            .expect("resolution 0 decodes");
+        assert_eq!((decoded.width, decoded.height), (1024, 1024));
+        assert!(
+            decoded.comps[0].iter().all(|&v| v == 128),
+            "{progression:?}"
+        );
+        // The full resolution needs every packet, which the bytes on hand do not hold.
+        let message = prefix.decode().unwrap_err().to_string();
+        assert!(
+            message.contains("packet body truncated"),
+            "{progression:?}: {message}"
+        );
+    }
+}

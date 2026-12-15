@@ -245,6 +245,37 @@ fn ht_encode_small_precincts(config: &BenchConfig) -> BenchOutput {
     )
 }
 
+// The small-precinct plane under PCRL, decoded at resolution 3 of 5 (256 x 256), as a
+// thumbnail of a store written for region reads is. The visit order interleaves the finer
+// resolutions' packets with the ones the thumbnail needs, so the decoder parses most of the
+// 87,000 packet headers, generating the order as it goes, and allocates the 256 x 256 region
+// it decodes. What this measures is the per-packet cost of a reduced decode.
+fn ht_thumbnail_small_precincts_pcrl(config: &BenchConfig) -> BenchOutput {
+    if config.irreversible {
+        return BenchOutput::default();
+    }
+    let (w, h) = (1024, 1024);
+    let samples = synthetic_plane(w, h);
+    let plane = CoeffPlane::new(&samples, w, h).expect("plane");
+    let params = EncodeParams {
+        precincts: vec![[4, 4]],
+        progression: ndic_core::ProgressionOrder::Pcrl,
+        ..EncodeParams::default()
+    };
+    let stream = ndic_codestream::encode_image(&[plane], SampleType::U16, &params).expect("encode");
+    let raw_ns = time_samples(10, || {
+        let cs = ndic_codestream::Codestream::parse(&stream).expect("parse");
+        let dec = cs.decode_to_resolution(3).expect("decode");
+        assert_eq!((dec.width, dec.height), (256, 256));
+    });
+    // Compression-direction byte fields, as `decode_lane_with` reports them.
+    BenchOutput {
+        raw_ns,
+        bytes_in: Some((w * h * SampleType::U16.size_bytes()) as u64),
+        bytes_out: Some(stream.len() as u64),
+    }
+}
+
 // Planes unlike the camera-style fixture. A label map and a binary mask are
 // piecewise constant, where the wavelet spreads every edge across the detail
 // bands. A 16-wide plane leaves most of each code-block row empty.
@@ -308,6 +339,13 @@ inventory::submit! { BenchEntry::new("htj2k", "precinct_encode_1024", ht_encode_
 inventory::submit! { BenchEntry::new("htj2k", "precinct_decode_1024", ht_decode_precincts) }
 inventory::submit! {
     BenchEntry::new("htj2k", "small_precinct_encode_1024", ht_encode_small_precincts)
+}
+inventory::submit! {
+    BenchEntry::new(
+        "htj2k",
+        "small_precinct_pcrl_thumbnail_1024",
+        ht_thumbnail_small_precincts_pcrl,
+    )
 }
 inventory::submit! { BenchEntry::new("htj2k", "labels_encode_1024", ht_encode_labels) }
 inventory::submit! { BenchEntry::new("htj2k", "labels_decode_1024", ht_decode_labels) }

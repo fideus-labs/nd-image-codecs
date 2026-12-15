@@ -20,7 +20,7 @@ use ndic_core::{
 use ndic_codestream::container::{ChunkHeader, PlaneEntry, StoredPlane};
 use ndic_codestream::reader::Codestream;
 use ndic_codestream::writer::{
-    MAX_INDEXED_PACKETS, encode_image_with_depth, packet_count, sample_depth,
+    MAX_INDEXED_PACKETS, check_datapath, encode_image_with_depth, packet_count, sample_depth,
 };
 
 /// The `htj2k` codec `configuration` object (Zarr v3), shared verbatim by
@@ -350,28 +350,31 @@ pub fn encode_chunk(
     let coded = worth_coding(
         packet_count(width, height, 1, &params)?,
         config.index,
-        stored_len,
+        plane_bytes,
     );
     let mut planes = Vec::with_capacity(num_planes);
     let mut any_stored = false;
     for p in 0..num_planes {
+        let in_plane = |e| match e {
+            Error::Unsupported { message } => Error::Unsupported {
+                message: format!("htj2k plane {p}: {message}"),
+            },
+            other => other,
+        };
         let raw = &bytes[p * plane_bytes..(p + 1) * plane_bytes];
         // Widened either way: it refuses the data types and samples `htj2k` cannot read back.
         let samples = widen_plane(raw, dtype)?;
+        let depth = sample_depth(&samples, signed);
         if !coded {
+            // The writer's sample-depth bound, which a reduced-resolution read of the stored
+            // plane relies on, so the shortcut refuses what coding would have refused.
+            check_datapath(config.xy_levels, depth).map_err(in_plane)?;
             planes.push((store_plane(raw, dtype), true));
             any_stored = true;
             continue;
         }
-        let depth = sample_depth(&samples, signed);
         let plane = CoeffPlane::new(&samples, width, height)?;
-        let stream =
-            encode_image_with_depth(&[plane], depth, signed, &params).map_err(|e| match e {
-                Error::Unsupported { message } => Error::Unsupported {
-                    message: format!("htj2k plane {p}: {message}"),
-                },
-                other => other,
-            })?;
+        let stream = encode_image_with_depth(&[plane], depth, signed, &params).map_err(in_plane)?;
         if stream.len() >= stored_len {
             planes.push((store_plane(raw, dtype), true));
             any_stored = true;
@@ -417,17 +420,21 @@ pub fn encode_chunk(
     Ok(out)
 }
 
-/// Whether a plane whose codestream has `packets` packets is worth coding, against storing its
-/// `stored_len` bytes.
+/// Whether a plane of `raw_len` sample bytes, whose codestream has `packets` packets, is worth
+/// coding, against storing it.
 ///
 /// Every packet takes a header byte, and with the index a `PLT` byte too, so the packet count
 /// alone can show that the codestream would not be shorter than the stored plane, or that the
 /// index could not hold its packets ([`MAX_INDEXED_PACKETS`], which the writer refuses). Either
 /// way the plane is stored without coding it; the first gives the bytes coding would have, as
 /// such a codestream is discarded. Only tiny precincts do either.
-fn worth_coding(packets: usize, index: bool, stored_len: usize) -> bool {
+///
+/// The packets are weighed against the raw samples, not the stored plane: its
+/// [`StoredPlane::HEADER_LEN`] bytes are matched by the `SOC` and `EOC` markers every
+/// codestream carries besides its packets.
+fn worth_coding(packets: usize, index: bool, raw_len: usize) -> bool {
     !(index && packets > MAX_INDEXED_PACKETS)
-        && packets.saturating_mul(1 + usize::from(index)) < stored_len
+        && packets.saturating_mul(1 + usize::from(index)) < raw_len
 }
 
 /// A stored plane of one plane's native-endian `dtype` elements.
@@ -975,7 +982,8 @@ mod tests {
         assert!(worth_coding(MAX, true, usize::MAX));
         assert!(!worth_coding(MAX + 1, true, usize::MAX));
         assert!(worth_coding(MAX + 1, false, usize::MAX));
-        // At least two bytes a packet with the index, one without, against the stored length.
+        // At least two bytes a packet with the index, one without, against the raw sample
+        // bytes (the stored plane's header is matched by the codestream's `SOC` and `EOC`).
         assert!(!worth_coding(1000, true, 2000));
         assert!(worth_coding(1000, true, 2001));
         assert!(!worth_coding(1000, false, 1000));
@@ -987,8 +995,8 @@ mod tests {
     fn a_plane_the_index_cannot_hold_is_stored_without_coding() {
         // 4096 x 4096 samples at 1 x 1 precincts and no levels: 16,777,216 packets, past the
         // 16,639,744 the PLT segments of one tile-part hold. The writer refuses that stream, so
-        // the chunk stores the plane rather than failing the write. In uint16 the stored plane
-        // is twice the packet count, so only the index bound stores it.
+        // the chunk stores the plane rather than failing the write. In uint32 the samples are
+        // twice the packets' two bytes each, so only the index bound stores it.
         let (h, w) = (4096, 4096);
         let shape = [1, h, w];
         let config = Htj2kConfig {
@@ -997,20 +1005,21 @@ mod tests {
             ..Htj2kConfig::default()
         };
         let params = config.encode_params().unwrap();
-        assert!(packet_count(w, h, 1, &params).unwrap() > MAX_INDEXED_PACKETS);
-        let stored_len = StoredPlane::stored_len(h * w, 2).unwrap();
-        assert!(2 * packet_count(w, h, 1, &params).unwrap() < stored_len);
+        let packets = packet_count(w, h, 1, &params).unwrap();
+        assert!(packets > MAX_INDEXED_PACKETS);
+        assert!(worth_coding(packets, false, h * w * 4));
+        assert!(!worth_coding(packets, true, h * w * 4));
 
         let bytes: Vec<u8> = (0..h * w)
-            .flat_map(|i| u16::try_from(i % 4099).unwrap().to_ne_bytes())
+            .flat_map(|i| u32::try_from(i % 4099).unwrap().to_ne_bytes())
             .collect();
-        let chunk = encode_chunk(&bytes, &shape, SampleType::U16, &config).unwrap();
+        let chunk = encode_chunk(&bytes, &shape, SampleType::U32, &config).unwrap();
         assert_eq!(chunk[4], ndic_codestream::container::VERSION_STORED);
         let (header, ranges) = plane_ranges(&chunk).unwrap();
         assert!(header.planes.is_some());
         assert!(StoredPlane::is_stored(&chunk[ranges[0].0..]));
         assert_eq!(
-            decode_chunk(&chunk, &shape, SampleType::U16).unwrap(),
+            decode_chunk(&chunk, &shape, SampleType::U32).unwrap(),
             bytes
         );
         // The samples are still checked before the plane is stored: a uint32 sample past the
@@ -1072,6 +1081,91 @@ mod tests {
         assert_eq!(
             decode_chunk(&chunk, &[1, h, w], SampleType::U16).unwrap(),
             flat
+        );
+    }
+
+    #[test]
+    fn packets_as_long_as_the_samples_are_stored_without_coding() {
+        // The two cases where the packets' floor equals the raw samples: uint8 without the
+        // index (one byte a packet) and uint16 with it (two), at one packet a sample. The
+        // codestream adds its markers to that floor, so it is never shorter than the stored
+        // plane and coding it would be discarded; the shortcut stores the plane uncoded.
+        let (h, w) = (24, 40);
+        for (dtype, index) in [(SampleType::U8, false), (SampleType::U16, true)] {
+            let size = dtype.size_bytes();
+            let config = Htj2kConfig {
+                xy_levels: 0,
+                precincts: Some(vec![[1, 1]]),
+                index,
+                ..Htj2kConfig::default()
+            };
+            let params = config.encode_params().unwrap();
+            let packets = packet_count(w, h, 1, &params).unwrap();
+            assert_eq!(packets * (1 + usize::from(index)), h * w * size);
+            assert!(!worth_coding(packets, index, h * w * size), "{dtype:?}");
+
+            // A plane of ones, every packet empty: the shortest codestream these planes have.
+            let bytes: Vec<u8> = match dtype {
+                SampleType::U8 => vec![1; h * w],
+                _ => (0..h * w).flat_map(|_| 1u16.to_ne_bytes()).collect(),
+            };
+            let samples = widen_plane(&bytes, dtype).unwrap();
+            let coeffs = CoeffPlane::new(&samples, w, h).unwrap();
+            let depth = sample_depth(&samples, false);
+            let stream = encode_image_with_depth(&[coeffs], depth, false, &params).unwrap();
+            let stored_len = StoredPlane::stored_len(h * w, size).unwrap();
+            assert!(stream.len() >= stored_len, "{dtype:?}: {}", stream.len());
+
+            let chunk = encode_chunk(&bytes, &[1, h, w], dtype, &config).unwrap();
+            assert_eq!(chunk[4], ndic_codestream::container::VERSION_STORED);
+            assert_eq!(decode_chunk(&chunk, &[1, h, w], dtype).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn a_stored_plane_past_the_ht_datapath_is_refused_as_coding_refuses_it() {
+        // A 1 x 2 int32 plane at i32::MAX has 6 packets under 5 levels, 12 bytes with the
+        // index, as many as its samples, so it is stored without coding. Coding it would have
+        // been refused: its depth puts a subband past the 32-bit datapath, which a
+        // reduced-resolution read of the stored plane also needs. The shortcut refuses it too.
+        let bytes: Vec<u8> = [i32::MAX; 2].iter().flat_map(|v| v.to_ne_bytes()).collect();
+        for precincts in [None, Some(vec![[2, 2]])] {
+            let config = Htj2kConfig {
+                precincts,
+                ..Htj2kConfig::default()
+            };
+            let params = config.encode_params().unwrap();
+            assert!(!worth_coding(
+                packet_count(2, 1, 1, &params).unwrap(),
+                true,
+                8
+            ));
+            let err = encode_chunk(&bytes, &[1, 1, 2], SampleType::I32, &config).unwrap_err();
+            assert!(
+                matches!(&err, Error::Unsupported { message }
+                    if message == "htj2k plane 0: bit depth exceeds the 32-bit HT datapath \
+                                   (K_max > 30)"),
+                "{err}"
+            );
+        }
+        // Within the datapath the shortcut still stores, and the stored plane reads back at
+        // every resolution.
+        let bytes: Vec<u8> = [-5i32, 1 << 20]
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect();
+        let config = Htj2kConfig::default();
+        let chunk = encode_chunk(&bytes, &[1, 1, 2], SampleType::I32, &config).unwrap();
+        let (header, ranges) = plane_ranges(&chunk).unwrap();
+        let stored = header.stored_plane(&chunk[ranges[0].0..]).unwrap().unwrap();
+        for r in 0..=config.xy_levels {
+            stored
+                .decode_to_resolution(2, 1, config.xy_levels, r)
+                .unwrap();
+        }
+        assert_eq!(
+            decode_chunk(&chunk, &[1, 1, 2], SampleType::I32).unwrap(),
+            bytes
         );
     }
 
