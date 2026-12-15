@@ -16,7 +16,7 @@ for [issue 36](https://github.com/fideus-labs/nd-image-codecs/issues/36)
 
   ```bash
   ojph_compress -i image.pgm -o ojph-origin-straddle-pcrl-40x24.j2c \
-    -reversible true -num_decomps 2 -image_offset {32760,32765} -prog_order PCRL
+    -reversible true -num_decomps 2 -image_offset '{32760,32765}' -prog_order PCRL
   ```
 
 ## What it exercises

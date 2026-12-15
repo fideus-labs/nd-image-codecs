@@ -18,7 +18,7 @@ origin only.
 
   ```bash
   ojph_compress -i image.pgm -o ojph-origin-odd-37x21.j2c -reversible true \
-    -num_decomps 3 -image_offset {5,3}
+    -num_decomps 3 -image_offset '{5,3}'
   ```
 
 ## What it exercises

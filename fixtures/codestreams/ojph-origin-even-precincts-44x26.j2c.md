@@ -17,8 +17,8 @@ it for [issue 36](https://github.com/fideus-labs/nd-image-codecs/issues/36)
 
   ```bash
   ojph_compress -i image.pgm -o ojph-origin-even-precincts-44x26.j2c \
-    -reversible true -num_decomps 3 -image_offset {38,26} \
-    -block_size {8,4} -precincts {8,8},{16,16}
+    -reversible true -num_decomps 3 -image_offset '{38,26}' \
+    -block_size '{8,4}' -precincts '{8,8},{16,16}'
   ```
 
 ## What it exercises

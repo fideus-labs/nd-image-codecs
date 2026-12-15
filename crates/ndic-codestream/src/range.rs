@@ -342,6 +342,11 @@ impl RangeIndex {
     /// A 2D thumbnail: the low-resolution prefix of the chunk's first plane
     /// (the low-pass-most plane under `nd_lift`), longest side ≤ `max_px`.
     ///
+    /// When no resolution fits `max_px`, the plan is the smallest resolution
+    /// that holds a sample, and its longest side exceeds `max_px`: resolution
+    /// 0 for a plane at the origin, possibly a higher one for a plane
+    /// elsewhere, whose lowest resolutions can be empty.
+    ///
     /// # Errors
     /// [`Error::InvalidArgument`] on an empty chunk.
     pub fn thumbnail(&self, max_px: usize) -> Result<Plan> {
@@ -381,7 +386,8 @@ impl RangeIndex {
 
     /// A 3D preview: the low-resolution prefixes of each group's low-pass
     /// plane(s) only — downsampled in x, y, *and* the decorrelated leading
-    /// axes, from a handful of ranges.
+    /// axes, from a handful of ranges. The in-plane resolution is chosen as
+    /// [`thumbnail`](Self::thumbnail) chooses it, the same exception included.
     ///
     /// `steps` are the `nd_lift` transforms the chunk was encoded under
     /// (empty when it was not decorrelated: every plane is then its own

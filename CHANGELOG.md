@@ -15,8 +15,13 @@
   `Canvas::at_origin(width, height)` gives the old behaviour, and
   `PrecinctGrid::nx` and `ny` are the two counts `precinct_grid` returned.
   `RangeIndex::dims` of a bare codestream is now the image size, which differs
-  from `Xsiz` by `Ysiz` only for a stream the reader used to refuse. Encoded
-  bytes and the plans of a stream at the origin do not change.
+  from `Xsiz` by `Ysiz` only for a stream the reader used to refuse.
+  `RangeIndex::region` clips its rectangle to the image at any origin: a
+  rectangle that reaches past the image selects and plans only the part inside
+  it, so its `decoded_size` is the clipped size (`[1, 2]`, not `[1, 6]`, for
+  `(14, 0, 6, 1)` on a 16x16 image), and one that starts past the image's last
+  column or row is `Error::InvalidArgument` instead of a headers-only plan.
+  Encoded bytes, and every other plan of a stream at the origin, do not change.
 
 - **zarr**: report `htj2k` samples that do not fit the data type as `Error::InvalidArgument`
 

@@ -15,7 +15,7 @@ written by OpenJPH. CI decodes it for
 
   ```bash
   ojph_compress -i image.pgm -o ojph-origin-empty-resolution-1x21.j2c \
-    -reversible true -num_decomps 2 -image_offset {5,0}
+    -reversible true -num_decomps 2 -image_offset '{5,0}'
   ```
 
 ## What it exercises
