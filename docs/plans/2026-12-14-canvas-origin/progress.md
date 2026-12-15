@@ -307,8 +307,9 @@ What the description has to carry, from the task and from the plan review:
   any origin (Phase 5 above, and findings.md). First deferred, then fixed in review pass 2
   because the odd start made one corrupt byte enough to panic: every inverse lifting step
   now wraps, in the scalar code and all three lanes, and the corruption test no longer
-  bounds the declared magnitude. The reader's inverse RCT and DC level shift still add
-  plainly; no corrupted stream tried reaches an overflow there.
+  bounds the declared magnitude. The reader's inverse RCT and DC level shift, which no
+  corrupted stream had reached, wrap too since review pass 4: an RGB stream with 31
+  magnitude bits and a `SIZ` depth past 31 bits both reach them.
 - A second one noted at the plan stage, also not from this change: a hostile single-tile
   `SIZ` with a huge extent reaches `vec![0; width * height]`.
 
@@ -384,6 +385,7 @@ Results of the implementation go below this line.
 | 2026-12-15 | "attempt to add with overflow" in `synthesize_row_odd` from the corruption test | 1 | Traced to 32-bit lifting on a `QCD` exponent of 31, at any origin; reported, test scoped (Phase 5 above) |
 | 2026-12-15 | The same overflow, raised again by the pass 2 Claude review | 2 | Every inverse lifting step wraps, in every lane; the test's magnitude bound is gone |
 | 2026-12-15 | The fixture tests passed with the precinct index made relative | 1 | Regenerated the precinct fixture at (38, 26) |
+| 2026-12-15 | "attempt to add with overflow" in the reader's inverse RCT, raised by the pass 4 Claude review | 1 | The RCT and the DC level shift wrap; `malformed.rs` takes 31 magnitude bits through them and declares depths of 32 to 38 bits |
 
 ## 5-Question Reboot Check
 

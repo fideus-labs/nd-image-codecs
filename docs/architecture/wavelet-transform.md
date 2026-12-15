@@ -53,6 +53,10 @@ workflow sets no `RUSTFLAGS`, so the published WASM bundle has `simd128`. CI's
 `typescript` job inherits the workflow's `RUSTFLAGS` and builds without it.
 NEON is a first-class lane here; in OpenJPH it is still a placeholder.
 
+The plane codec is intentionally **2D only**. All depth/time/channel
+decorrelation happens upstream in `nd_lift`, keeping the `htj2k` codestream pure
+Part 1 / Part 15 with no Part 2 machinery.
+
 ### Canvas origin
 
 A decoded image need not start at (0, 0) of the JPEG 2000 reference grid, and
@@ -75,10 +79,6 @@ parity: parity decides which rows and which bands they are handed. So the
 per-ISA modules are the same code at any origin, and an origin of (0, 0) runs
 the functions it always ran. The 9/7 kernel is implemented at the origin only.
 
-The plane codec is intentionally **2D only**. All depth/time/channel
-decorrelation happens upstream in `nd_lift`, keeping the `htj2k` codestream pure
-Part 1 / Part 15 with no Part 2 machinery.
-
 ## Precision budget
 
 Coefficients live in `i32` planes (`CoeffPlane`). For 16-bit input and 5 xy
@@ -94,8 +94,9 @@ the portable lane, and the scalar tails of the NEON and AVX2 kernels, as their
 vector bodies always did: an overflow in the inverse lifting wraps on every
 lane and in every build, and does not panic a build with overflow checks. The
 steps after it in the reader, the inverse colour transform and the DC level
-shift, still add plainly. For a valid stream the arithmetic is unchanged: the
-release build's lifting loops compile to the same instructions.
+shift, wrap too, and so does the DC shift of a declared depth past 31 bits. For
+a valid stream the arithmetic is unchanged: the release build's lifting loops
+compile to the same instructions.
 
 ## Testing
 

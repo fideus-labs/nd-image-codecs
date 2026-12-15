@@ -355,6 +355,15 @@ impl Case {
             .collect()
     }
 
+    /// Whether `ojph_expand` gives back the image `ojph_compress` was given. It returns a 0
+    /// sample as 128 at 0 levels, and in a one-sample image at an odd coordinate in both axes:
+    /// measured over every 8-bit value at (1, 1) and (3, 3), while at (2, 2) the image comes
+    /// back. This decoder returns what `ojph_expand` does in all of them.
+    fn openjph_round_trips(&self) -> bool {
+        let (x0, y0) = self.image_offset;
+        self.levels > 0 && !(self.size == (1, 1) && x0 % 2 == 1 && y0 % 2 == 1)
+    }
+
     /// Compresses the image with `ojph_compress` and returns the codestream and its path.
     fn compress(&self, compress: &Path, tmp: &Path, stem: &str) -> (Vec<u8>, PathBuf) {
         let (w, h) = self.size;
@@ -549,8 +558,38 @@ fn tile_grid_cases() -> Vec<Case> {
     ]
 }
 
-/// Decodes one stream here and checks it against the image, and against `ojph_expand` at
-/// every reduced resolution when the case asks for it. Returns how many decodes it compared.
+/// `ojph_expand` of `j2c` with `skip` resolutions skipped: its width, height and components.
+fn ojph_expand(
+    expand: &Path,
+    j2c: &Path,
+    comps: usize,
+    skip: u8,
+    tmp: &Path,
+) -> (usize, usize, Vec<Vec<i32>>) {
+    let out = tmp.join(format!(
+        "expanded_{skip}.{}",
+        if comps == 1 { "pgm" } else { "ppm" }
+    ));
+    let skip_res = format!("{skip},{skip}");
+    let mut args = vec!["-i", j2c.to_str().unwrap(), "-o", out.to_str().unwrap()];
+    if skip > 0 {
+        args.extend(["-skip_res", &skip_res]);
+    }
+    let run = Command::new(expand)
+        .args(&args)
+        .output()
+        .expect("run ojph_expand");
+    assert!(
+        run.status.success(),
+        "ojph_expand {args:?} failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    read_pnm(&out)
+}
+
+/// Decodes one stream here and checks it against `ojph_expand`, at every reduced resolution
+/// too when the case asks for it, and against the image where `OpenJPH` gives it back.
+/// Returns how many decodes it compared.
 fn check_case(case: &Case, stream: &[u8], j2c: &Path, expand: &Path, tmp: &Path) -> usize {
     let label = case.label();
     let (w, h) = case.size;
@@ -571,34 +610,17 @@ fn check_case(case: &Case, stream: &[u8], j2c: &Path, expand: &Path, tmp: &Path)
         .decode()
         .unwrap_or_else(|e| panic!("decode {label}: {e}"));
     assert_eq!((dec.width, dec.height), (w, h), "{label}");
-    assert_eq!(dec.comps, case.samples(), "{label}");
+    let (_, _, expected) = ojph_expand(expand, j2c, case.comps, 0, tmp);
+    assert_eq!(dec.comps, expected, "{label}");
+    if case.openjph_round_trips() {
+        assert_eq!(dec.comps, case.samples(), "image of {label}");
+    }
     let mut compared = 1;
     if !case.reduced {
         return compared;
     }
     for res in 0..case.levels {
-        let skip = case.levels - res;
-        let out = tmp.join(format!(
-            "reduced_{skip}.{}",
-            if case.comps == 1 { "pgm" } else { "ppm" }
-        ));
-        let run = Command::new(expand)
-            .args([
-                "-i",
-                j2c.to_str().unwrap(),
-                "-o",
-                out.to_str().unwrap(),
-                "-skip_res",
-                &format!("{skip},{skip}"),
-            ])
-            .output()
-            .expect("run ojph_expand");
-        assert!(
-            run.status.success(),
-            "ojph_expand -skip_res {skip} failed for {label}: {}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-        let (ew, eh, expected) = read_pnm(&out);
+        let (ew, eh, expected) = ojph_expand(expand, j2c, case.comps, case.levels - res, tmp);
         let dec = cs
             .decode_to_resolution(res)
             .unwrap_or_else(|e| panic!("decode {label} to resolution {res}: {e}"));

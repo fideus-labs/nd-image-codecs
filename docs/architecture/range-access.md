@@ -81,6 +81,11 @@ A codestream's image can start anywhere on the JPEG 2000 reference grid (see
   `SOD`, which decode it to the empty image. `ndic expand --partial` does
   not count such a resolution as covered, so a prefix of headers alone is
   refused rather than written out as an empty image.
+- `ndic expand --partial` builds the index from the prefix it is given, so
+  the prefix must hold the `PLT` entries of every packet of the image, which
+  only a stream in one tile-part guarantees. With one tile-part per resolution
+  it refuses a prefix that ends before the last tile-part, at the origin too.
+  `ndic thumbnail` plans and decodes such a prefix.
 
 An index read from a chunk (`RangeIndex::from_chunk_prefix`) describes planes
 at the origin, which is all the writer emits.

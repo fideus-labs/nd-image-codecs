@@ -694,7 +694,10 @@ impl<'a> Codestream<'a> {
             comps_out.push(region);
         }
 
-        // Inverse RCT, then the DC level un-shift with clamping.
+        // Inverse RCT, then the DC level un-shift with clamping. Both wrap, as the inverse
+        // lifting does: a hostile stream can declare 31 magnitude bits, or a depth past 31 bits,
+        // which no valid one reaches, and a build with overflow checks must not panic on it. A
+        // build without them already wrapped, so the samples do not change.
         if self.cod.mct == 1 && ncomps >= 3 {
             let (y_plane, rest) = comps_out.split_at_mut(1);
             let (cb_plane, cr_plane) = rest.split_at_mut(1);
@@ -703,9 +706,9 @@ impl<'a> Codestream<'a> {
                 .zip(cb_plane[0].iter_mut())
                 .zip(cr_plane[0].iter_mut())
             {
-                let g = *y - ((*cb + *cr) >> 2);
-                let r = *cr + g;
-                let bl = *cb + g;
+                let g = y.wrapping_sub(cb.wrapping_add(*cr) >> 2);
+                let r = cr.wrapping_add(g);
+                let bl = cb.wrapping_add(g);
                 *y = r;
                 *cb = g;
                 *cr = bl;
@@ -714,12 +717,12 @@ impl<'a> Codestream<'a> {
         for (ci, plane) in comps_out.iter_mut().enumerate() {
             let cs = self.siz.comps[ci.min(self.siz.comps.len() - 1)];
             if !cs.signed {
-                let half = 1i32 << (cs.depth - 1);
+                let half = 1i32.wrapping_shl(u32::from(cs.depth) - 1);
                 // An i32 sample never exceeds a wider depth's maximum, so the bound saturates at
                 // i32::MAX and the clamp runs in 32-bit lanes, four samples per vector.
                 let max = i32::try_from((1i64 << cs.depth) - 1).unwrap_or(i32::MAX);
                 for v in plane.iter_mut() {
-                    *v = (*v + half).clamp(0, max);
+                    *v = v.wrapping_add(half).clamp(0, max);
                 }
             }
         }

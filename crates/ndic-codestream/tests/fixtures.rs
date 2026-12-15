@@ -291,7 +291,7 @@ fn the_tile_grid_origin_of_a_single_tile_changes_nothing() {
 /// `stream`, which has one tile-part and no `PLT`, with its packet bodies split into tile-parts
 /// of the packets `tile_parts` lists by length, each tile-part that has packets indexed by a
 /// `PLT` segment.
-fn with_plt(stream: &[u8], tile_parts: &[&[u8]]) -> Vec<u8> {
+fn with_plt(stream: &[u8], tile_parts: &[&[u16]]) -> Vec<u8> {
     let sot = stream.windows(2).position(|w| w == [0xFF, 0x90]).unwrap();
     let psot = u32::from_be_bytes(stream[sot + 6..sot + 10].try_into().unwrap()) as usize;
     // `OpenJPH` writes `SOD` right after the 12 bytes of `SOT`.
@@ -300,13 +300,24 @@ fn with_plt(stream: &[u8], tile_parts: &[&[u8]]) -> Vec<u8> {
     let mut out = stream[..sot].to_vec();
     let count = u8::try_from(tile_parts.len()).unwrap();
     for (i, lengths) in (0u8..).zip(tile_parts) {
-        // A length under 128 is one `Iplt` byte.
-        assert!(lengths.iter().all(|&len| len < 128));
+        // `Iplt` is 7 bits a byte, most significant first, the high bit set on all but the
+        // last. The lengths here take one or two.
+        let entries: Vec<u8> = lengths
+            .iter()
+            .flat_map(|&len| {
+                assert!(len < 1 << 14, "two bytes at most");
+                let lo = u8::try_from(len & 0x7F).unwrap();
+                match u8::try_from(len >> 7).unwrap() {
+                    0 => vec![lo],
+                    hi => vec![0x80 | hi, lo],
+                }
+            })
+            .collect();
         let plt = if lengths.is_empty() {
             Vec::new()
         } else {
-            let lplt = u16::try_from(3 + lengths.len()).unwrap();
-            [&[0xFF, 0x58][..], &lplt.to_be_bytes(), &[0], lengths].concat()
+            let lplt = u16::try_from(3 + entries.len()).unwrap();
+            [&[0xFF, 0x58][..], &lplt.to_be_bytes(), &[0], &entries].concat()
         };
         let size: usize = lengths.iter().map(|&len| usize::from(len)).sum();
         let psot = u32::try_from(12 + plt.len() + 2 + size).unwrap();
@@ -391,11 +402,55 @@ fn empty_resolutions_have_no_packet_and_no_extent_in_plans() {
 }
 
 #[test]
+fn index_prefixes_decode_each_resolution_at_an_odd_origin() {
+    // The 37x21 image at (5, 3), whose every level but the last starts on a high-pass
+    // sample, has one packet per resolution. Their lengths are the tile-part bodies of the
+    // same encode with `ojph_compress -tileparts R`, whose bodies make this file's.
+    let bytes = std::fs::read(fixture("ojph-origin-odd-37x21.j2c")).expect("fixture");
+    let lengths = [19, 62, 164, 506];
+    let mut packets = Vec::new();
+    let mut at = bytes.windows(2).position(|w| w == [0xFF, 0x93]).unwrap() + 2;
+    for len in lengths.map(usize::from) {
+        packets.push(&bytes[at..at + len]);
+        at += len;
+    }
+    assert_eq!(bytes[at..], [0xFF, 0xD9], "the packets fill the body");
+    let image = textured(37, 21);
+    for stream in [
+        with_plt(&bytes, &[&lengths]),
+        with_plt(
+            &bytes,
+            &[&lengths[..1], &lengths[1..2], &lengths[2..3], &lengths[3..]],
+        ),
+    ] {
+        let cs = Codestream::parse(&stream).expect("parse");
+        let index = RangeIndex::from_codestream(&cs).expect("index");
+        let prefix = &index.plane_entry(0).unwrap().prefix;
+        for level in 0..=3u8 {
+            // Each prefix ends with the resolution's packet and decodes it to the pyramid.
+            let end = prefix[usize::from(level)] as usize;
+            assert!(
+                stream[..end].ends_with(packets[usize::from(level)]),
+                "L{level}"
+            );
+            let dec = Codestream::parse_prefix(&stream[..end])
+                .and_then(|cs| cs.decode_to_resolution(level))
+                .unwrap_or_else(|e| panic!("L{level}: {e}"));
+            let (rw, rh, want) = pyramid(&image, cs.canvas(), 3, level);
+            assert_eq!((dec.width, dec.height), (rw, rh), "L{level}");
+            assert_eq!(dec.comps[0], want, "L{level}");
+        }
+    }
+}
+
+#[test]
 fn corrupt_geometry_at_a_canvas_origin_never_panics() {
     // `malformed.rs` corrupts a stream at the origin. The same over streams whose geometry
     // is not anchored there: partial first cells, odd starts, empty resolutions. Any result
     // but a panic is accepted. A corrupt `QCD` exponent of 31 lets a block carry magnitudes
     // up to 2^31, which the inverse transform's lifting then wraps, so that is covered too.
+    // These streams have one component; `malformed.rs` takes such magnitudes through the
+    // colour transform.
     for f in &ORIGIN_FIXTURES {
         let bytes = std::fs::read(fixture(f.name)).expect("fixture present");
         let try_decode = |stream: &[u8]| {
