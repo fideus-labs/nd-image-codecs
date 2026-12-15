@@ -7,8 +7,9 @@ packet order with precincts in every CI run: the OpenJPH interop tests
 and CI does not build them. Decoded by `crates/ndic-codestream/tests/fixtures.rs`.
 
 - **Image**: 29x19, three unsigned 8-bit components, sample `(c, x, y)` =
-  `(x² + 7y + xy + 61c) mod 256`. Neither side is a multiple of any precinct size, so every
-  resolution has partial precincts at its right and bottom edges.
+  `(x² + 7y + xy + 61c) mod 256`. Every resolution has partial precincts at its bottom edge,
+  and resolutions 1 and 2 at their right edge too; resolution 0 is 8 samples wide, a whole
+  number of its 2-sample precincts, so its right column is full.
 - **Coding**: 2 decomposition levels (5/3 reversible), no colour transform, HT block coder,
   64x64 nominal code-blocks, `PCRL`, one layer, precincts 2x2, 4x4 and 8x8 for resolutions
   0, 1 and 2. Resolutions 8x5, 15x10 and 29x19 each split into 4x3 precincts, so the stream
