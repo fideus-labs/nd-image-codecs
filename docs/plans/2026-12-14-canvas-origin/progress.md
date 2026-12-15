@@ -81,27 +81,87 @@ The plan is in `task_plan.md`, the evidence in `findings.md`.
 
 ### Phase 3: Geometry on the reference grid (`ndic-codestream::geometry`)
 
-- **Status:** pending
+- **Status:** complete
 - Actions taken:
-  -
+  - `Canvas { x0, y0, x1, y1 }` with `at_origin`, `width`, `height`, `is_empty`, `reduced(k)`
+    and `resolution(levels, res)`; it halves with `ndic_htj2k::dwt::level_span`.
+  - `bands_of_resolution(canvas, levels, res)`: the low part is the even coordinates. `Band`
+    gains `tbx0`, `tby0`.
+  - `Band::grid` and `Band::block_rect` on the band's grid. `block_rect` no longer panics on a
+    block outside the grid: it returns an empty rectangle.
+  - `precinct_grid` returns a `PrecinctGrid { px0, py0, nx, ny }`. `precinct_block_range` takes
+    the band and the precinct's absolute index.
+  - `packet_sequence(progression, ncomps, levels, canvas, exp)`. Deviation from the plan,
+    which kept a `grid` closure: the function now computes the grids itself from `canvas` and
+    `exp`, because it needs the first precinct index and the image origin for the visit
+    position, and a caller could pass a grid that disagrees with them.
+  - Products of a cell index and a cell size are taken in `u64` (`clip_cell`): at the far end
+    of the grid `(k + 1) * size` passes `u32::MAX`, which is `usize` on `wasm32`.
+  - `writer.rs` passes `Canvas::at_origin(width, height)`. Nothing else in the writer changed.
+  - Tests: the four old ones with their numbers; hand-checked cases (extents at (5, 3), block
+    anchoring, an empty resolution, a first precinct with nothing of LH, straddling 2^15, the
+    visit position at the image origin, the end of the grid); five property tests against
+    brute force (bands, blocks and precinct membership, precinct counts, the packet order by
+    the T.800 B.12.1 loops for the five orders, moving by whole cells).
+  - Mutation check, then reverted: five wrong geometries (no clamp to the image origin, HL
+    anchored like a low band, block grid anchored at the first sample, precinct count from the
+    width, low band by `floor`) each fail 2 to 6 tests.
 - Files created/modified:
-  -
+  - `crates/ndic-codestream/src/geometry.rs`
+  - `crates/ndic-codestream/src/writer.rs`
 
 ### Phase 4: Reader, range plans, CLI
 
-- **Status:** pending
+- **Status:** complete
 - Actions taken:
-  -
+  - `reader.rs`: `check_supported` keeps `tile_grid() != (1, 1)` alone, message
+    `multi-tile codestreams (AxB tiles)`. `Siz::parse` is not edited. New public
+    `Codestream::canvas()` and `Codestream::precinct_grid(r)` (it was private and returned a
+    pair). `decode_to_resolution` sizes the plane and the output from the canvas, takes each
+    packet's precinct by its absolute index, returns empty planes for an empty resolution and
+    calls `dwt::simd::inverse_53_at`.
+  - `range.rs`: `RangeIndex` records the plane origin and has `origin()`. `from_codestream`
+    sets `dims` to the image size. `resolution_for` uses the `ceil` extents and skips empty
+    resolutions. `region` puts `rect` on the reference grid; the hit test is a private
+    `precinct_hit`, so it can be tested without a stream.
+  - Not in the plan, found while writing `region`: a rectangle on the first column of an image
+    at an odd origin halves to one before the resolution's first sample. Both ends are now
+    kept inside the resolution, so its first precinct is still fetched. At origin (0, 0) the
+    lower clamp is 0 and the plans are what they were.
+  - `ndic inspect` prints `image origin (x, y), image WxH; tile-grid origin (x, y)` under the
+    `SIZ` line when any of the four is not zero. `--rect` help says image-relative.
+  - `tests/canvas_origin.rs`: streams of our writer moved by `SIZ` rewrite, under the six tile
+    grids of the plan's table (the plan's "mixed per axis" row is two), compared with the
+    original through decodes at every resolution, the packet index, five thumbnail plans with
+    their prefix decodes, the plane plan and 5 rectangles by every level. Several tiles are
+    `Error::Unsupported` from `decode`, `decode_to_resolution`, `packet_index`,
+    `RangeIndex::from_codestream` and `RangeIndex::region`. A tile-grid origin past the image
+    origin is `Error::Codestream` from `parse`. One control: moved by one sample off a cell
+    boundary, the same packets do not give the same image.
+  - `tests/malformed.rs` is unchanged and passes.
 - Files created/modified:
-  -
+  - `crates/ndic-codestream/src/reader.rs`
+  - `crates/ndic-codestream/src/range.rs`
+  - `crates/ndic-codestream/tests/canvas_origin.rs` (new)
+  - `crates/ndic-cli/src/commands.rs`, `crates/ndic-cli/src/plans.rs`
 
 ### Phase 5: OpenJPH interop and committed fixtures
 
-- **Status:** pending
+- **Status:** in_progress
 - Actions taken:
-  -
+  - The tools were already built in `target/tools/openjph` (OpenJPH 0.33, commit `27f647d`).
+  - `tests/openjph_interop.rs`: three new tests. They passed on their first run, so the
+    reader was broken on purpose twice to see them fail, then restored: with the transform
+    given origin (0, 0) both decode tests fail; with the precinct index taken relative to the
+    grid the canvas-origin test fails (the streams whose resolutions do not start in
+    precinct 0).
+  - Deviation from the plan's matrix, all additions: an origin of (1, 1) on the 37x21 image,
+    (33, 97) and (31, 17) with 5 levels, three larger images for the vectorized loops
+    (600x300, 517x6, 300x9), explicit precincts under LRCP and RLCP as well as RPCL, block
+    sizes {8,4} and {128,32}, a three-component image under each of the five orders, and
+    3x1 at (7, 0). The tile-count cases also cover `-tile_size {40,22}` (1x2 tiles).
 - Files created/modified:
-  -
+  - `crates/ndic-codestream/tests/openjph_interop.rs`
 
 ### Phase 6: Benchmark, documentation, gates
 
@@ -151,6 +211,13 @@ Results of the implementation go below this line.
 |------|-------|----------|--------|--------|
 | `cargo test -p ndic-htj2k` | Phase 2 | all pass | 35 + 3 + 1 passed (22 + 3 + 1 before), 0 failed | pass |
 | `cargo clippy -p ndic-htj2k --all-targets` | Phase 2 | no warning | no warning | pass |
+| `cargo test -p ndic-codestream --lib` | Phases 3 and 4 | all pass | 56 passed (40 before): 16 in `geometry`, 4 new in `range` | pass |
+| Geometry mutation check | 5 wrong geometries, one at a time | each fails a test | 2, 5, 2, 5 and 6 tests fail; file restored | pass |
+| `cargo test -p ndic-codestream --test canvas_origin` | Phase 4 | all pass | 6 passed | pass |
+| `cargo test -p ndic-codestream` (roundtrip, fixtures, malformed, range_plans, corpus) | zero-origin suites, files untouched | all pass | 7 + 2 + 3 + 5 + 1 passed | pass |
+| `cargo test -p ndic-codestream --test openjph_interop -- --nocapture` | OpenJPH `27f647d` | no `skipping:` line, bit-exact | 5 passed. "canvas origin: 49 ojph_compress streams decoded bit-exactly, 123 decodes compared with OpenJPH 27f647d (full and -skip_res)"; "tile grid: 7 single-tile ojph_compress streams decoded bit-exactly, 17 decodes compared"; "several tiles: 4 ojph_compress streams refused as unsupported"; no `skipping:` line | pass |
+| Interop mutation check | transform at origin (0, 0); precinct index relative to the grid | the interop tests fail | 2 tests fail; 1 test fails; file restored | pass |
+| `cargo clippy --workspace --all-targets`, `cargo fmt --all --check` | after Phase 4 | clean | clean | pass |
 
 ## Error Log
 

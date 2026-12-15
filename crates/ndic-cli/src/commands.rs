@@ -243,6 +243,41 @@ pub fn expand(args: &ExpandArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Prints the `SIZ` lines of `ndic inspect`.
+fn print_siz(siz: &ndic_codestream::markers::Siz) {
+    println!(
+        "SIZ: {}x{} Rsiz {:#06x}, tile {}x{}, {} component(s)",
+        siz.xsiz,
+        siz.ysiz,
+        siz.rsiz,
+        siz.xtsiz,
+        siz.ytsiz,
+        siz.comps.len()
+    );
+    if (siz.xosiz, siz.yosiz, siz.xtosiz, siz.ytosiz) != (0, 0, 0, 0) {
+        // The sizes above are the extent of the reference grid. The image starts at its own
+        // origin on it, and the tile grid at another, which need not be the same.
+        println!(
+            "  image origin ({}, {}), image {}x{}; tile-grid origin ({}, {})",
+            siz.xosiz,
+            siz.yosiz,
+            siz.xsiz - siz.xosiz,
+            siz.ysiz - siz.yosiz,
+            siz.xtosiz,
+            siz.ytosiz
+        );
+    }
+    for (i, c) in siz.comps.iter().enumerate() {
+        println!(
+            "  component {i}: {} bit {}, subsampling {}x{}",
+            c.depth,
+            if c.signed { "signed" } else { "unsigned" },
+            c.xr,
+            c.yr
+        );
+    }
+}
+
 /// Runs `ndic inspect`.
 pub fn inspect(args: &InspectArgs) -> anyhow::Result<()> {
     let data =
@@ -260,24 +295,7 @@ pub fn inspect(args: &InspectArgs) -> anyhow::Result<()> {
     let cs_bytes = jph::unwrap_codestream(&data)?;
     let cs = Codestream::parse(cs_bytes)?;
 
-    println!(
-        "SIZ: {}x{} Rsiz {:#06x}, tile {}x{}, {} component(s)",
-        cs.siz.xsiz,
-        cs.siz.ysiz,
-        cs.siz.rsiz,
-        cs.siz.xtsiz,
-        cs.siz.ytsiz,
-        cs.siz.comps.len()
-    );
-    for (i, c) in cs.siz.comps.iter().enumerate() {
-        println!(
-            "  component {i}: {} bit {}, subsampling {}x{}",
-            c.depth,
-            if c.signed { "signed" } else { "unsigned" },
-            c.xr,
-            c.yr
-        );
-    }
+    print_siz(&cs.siz);
     let prog = ["LRCP", "RLCP", "RPCL", "PCRL", "CPRL"]
         .get(usize::from(cs.cod.progression))
         .unwrap_or(&"?");

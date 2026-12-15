@@ -14,7 +14,7 @@ use ndic_core::{CoeffPlane, EncodeParams, Error, ProgressionOrder, Result, Sampl
 use ndic_htj2k::dwt;
 
 use crate::geometry::{
-    Band, bands_of_resolution, effective_cb, packet_sequence, precinct_block_range, precinct_grid,
+    Band, Canvas, bands_of_resolution, effective_cb, packet_sequence, precinct_block_range,
 };
 use crate::markers::{
     self, Cap, Cod, ComponentSiz, Siz, com_payload, plt_payload, push_segment, tlm_payload,
@@ -135,6 +135,9 @@ pub fn encode_image_with_depth(
 
     let levels = params.xy_levels;
     let quant = check_datapath(levels, bit_depth)?;
+    // The writer encodes an image whose first sample is at the origin of the reference grid
+    // (`SIZ` below says so). The reader decodes any origin; see `geometry`.
+    let canvas = Canvas::at_origin(width, height);
 
     // ---- per-component wavelet transform + block coding ---------------
     let mut resolutions: Vec<Vec<Vec<BandBlocks>>> = Vec::new(); // [comp][res][band]
@@ -146,7 +149,7 @@ pub fn encode_image_with_depth(
         dwt::simd::forward_53(&mut plane, width, height, levels)?;
         let mut per_res = Vec::with_capacity(usize::from(levels) + 1);
         for r in 0..=levels {
-            let bands = bands_of_resolution(width, height, levels, r);
+            let bands = bands_of_resolution(canvas, levels, r);
             let (ecbw, ecbh) = effective_cb(cbw, cbh, 15, 15, r);
             let mut band_blocks = Vec::with_capacity(bands.len());
             for band in &bands {
@@ -166,7 +169,7 @@ pub fn encode_image_with_depth(
         progression_code(params.progression),
         comps.len(),
         levels,
-        |r| precinct_grid(width, height, levels, r, 15, 15),
+        canvas,
         |_| (15, 15),
     );
     // Headers come first, so the tile-part's length and its PLT are known before any block data
@@ -178,13 +181,14 @@ pub fn encode_image_with_depth(
         let (ecbw, ecbh) = effective_cb(cbw, cbh, 15, 15, r);
         // Precinct exponents in band coordinates.
         let pp = 15 - u8::from(r > 0);
-        let bands = bands_of_resolution(width, height, levels, r);
+        let bands = bands_of_resolution(canvas, levels, r);
         let precinct: Vec<BandBlocks> = bands
             .iter()
             .zip(&mut resolutions[c][usize::from(r)])
             .map(|(band, coded)| {
-                let (bx0, by0, nx, ny) =
-                    precinct_block_range(band.w, band.h, pp, pp, px, py, ecbw, ecbh);
+                // At the origin a resolution's first precinct is precinct 0, so a precinct's
+                // position in the grid is its absolute index.
+                let (bx0, by0, nx, ny) = precinct_block_range(band, pp, pp, px, py, ecbw, ecbh);
                 // Each block belongs to one precinct, so it moves out rather than being copied.
                 let blocks = (by0..by0 + ny)
                     .flat_map(|by| (bx0..bx0 + nx).map(move |bx| (bx, by)))

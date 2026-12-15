@@ -26,12 +26,13 @@ fixtures and the benchmark are as approved.
 
 ## Next Step
 
-Phase 3, first item: add `Canvas` to `crates/ndic-codestream/src/geometry.rs` and move
-`bands_of_resolution` to the extents of the Design table.
+Phase 5, the fixtures: commit three OpenJPH-made streams under `fixtures/codestreams/` with
+their `.md` siblings and decode them in `tests/fixtures.rs`. The interop items of Phase 5 are
+done.
 
 ## Current Phase
 
-Phase 3 (Phases 1 and 2 are complete)
+Phase 5 (Phases 1 to 4 are complete)
 
 ## Context
 
@@ -176,24 +177,24 @@ tested against our decode of the unpatched stream and not against OpenJPH.
 
 ### Phase 3: Geometry on the reference grid (`ndic-codestream::geometry`)
 
-- [ ] A small `Canvas { x0, y0, x1, y1 }` value with `at_origin(width, height)`, `width()`,
+- [x] A small `Canvas { x0, y0, x1, y1 }` value with `at_origin(width, height)`, `width()`,
       `height()` and a method giving the area after `k` halvings. Coordinates up to
       `u32::MAX` must not overflow on `wasm32`: halve with `div_ceil(2)`, never
       `v + (1 << k) - 1`, and never shift by `k` in `usize`.
-- [ ] `bands_of_resolution(canvas, levels, res)`: extents from the Design table. `Band` keeps
+- [x] `bands_of_resolution(canvas, levels, res)`: extents from the Design table. `Band` keeps
       `x0`, `y0` (Mallat position) and `w`, `h`, and gains `tbx0`, `tby0` (origin on the band's
       own grid).
-- [ ] `Band::grid` and `Band::block_rect`: columns `floor(tbx0/cb) ..< ceil(tbx1/cb)`;
+- [x] `Band::grid` and `Band::block_rect`: columns `floor(tbx0/cb) ..< ceil(tbx1/cb)`;
       `block_rect` still returns a band-local rectangle, clipped to the band on all four sides.
-- [ ] `precinct_grid(canvas, levels, res, ppx, ppy)` returns the first precinct index and the
+- [x] `precinct_grid(canvas, levels, res, ppx, ppy)` returns the first precinct index and the
       count per axis. `precinct_block_range` takes the band and the precinct's absolute index
       and returns an empty range when the precinct holds no sample of the band.
-- [ ] `packet_sequence`: PCRL and CPRL sort by the visit position of the Design table. The
+- [x] `packet_sequence`: PCRL and CPRL sort by the visit position of the Design table. The
       other three orders are unchanged.
-- [ ] `writer.rs`: call sites pass `Canvas::at_origin(width, height)`. No other writer change.
-- [ ] Module header of `geometry.rs`: T.800 B.5 to B.7 and B.12 on the reference grid, for one
+- [x] `writer.rs`: call sites pass `Canvas::at_origin(width, height)`. No other writer change.
+- [x] Module header of `geometry.rs`: T.800 B.5 to B.7 and B.12 on the reference grid, for one
       tile at any origin; the doc of `packet_sequence` loses "anchored at the origin".
-- [ ] Tests in `geometry.rs`, none needing OpenJPH (acceptance criterion A4): the existing four
+- [x] Tests in `geometry.rs`, none needing OpenJPH (acceptance criterion A4): the existing four
       tests keep their expected numbers at origin (0, 0); a hand-checked case (`[5, 42) x
       [3, 24)`, 3 levels: resolutions 37x21, 18x10, 9x5, 5x2, the sizes OpenJPH gave); and
       property tests over random canvases, levels, block sizes and precinct exponents:
@@ -202,27 +203,27 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       every block of every band belongs to exactly one precinct of its resolution;
       `packet_sequence` equals a brute-force walk of the T.800 B.12.1 loops for all five
       orders; moving the canvas by a multiple of `2^(N + PP)` changes nothing.
-- **Status:** pending
+- **Status:** complete
 
 ### Phase 4: Reader, range plans, CLI
 
-- [ ] `reader.rs` `check_supported`: the guard of "Supported `SIZ`" above. The four origin
+- [x] `reader.rs` `check_supported`: the guard of "Supported `SIZ`" above. The four origin
       comparisons go; `tile_grid() != (1, 1)` stays, with the message
       `multi-tile codestreams (AxB tiles)`. `Siz::parse` is not edited.
-- [ ] `reader.rs`: a public `Codestream::canvas()`, built from `XOsiz`, `YOsiz`, `Xsiz` and
+- [x] `reader.rs`: a public `Codestream::canvas()`, built from `XOsiz`, `YOsiz`, `Xsiz` and
       `Ysiz` and from no tile-grid field; `decode_to_resolution` uses it for the
       plane size, the bands, the precinct grid (absolute index = first + position), the output
       region and its origin, and calls `dwt::simd::inverse_53_at`. An empty output resolution
       returns `Decoded` with its zero width or height and empty planes, as OpenJPH writes a
       0-wide image, without calling the transform. Module header updated.
-- [ ] `range.rs`: `RangeIndex` records the plane origin ((0, 0) for a chunk).
+- [x] `range.rs`: `RangeIndex` records the plane origin ((0, 0) for a chunk).
       `from_codestream` sets `dims` to the image size. `resolution_for` uses the `ceil` extents
       and never picks an empty resolution. `region`: `rect` is relative to the image's first
       sample; resolution extents and the precinct hit test use absolute coordinates. Plans for
       origin (0, 0) stay byte-identical.
-- [ ] `crates/ndic-cli/src/commands.rs`: `ndic inspect` prints the image origin and the
+- [x] `crates/ndic-cli/src/commands.rs`: `ndic inspect` prints the image origin and the
       tile-grid origin when either is not zero (they can now differ).
-- [ ] New `crates/ndic-codestream/tests/canvas_origin.rs`, no OpenJPH needed. Our writer's
+- [x] New `crates/ndic-codestream/tests/canvas_origin.rs`, no OpenJPH needed. Our writer's
       streams (all five progression orders; 190x121 with 4 levels; 140000x2, which has several
       precincts) get their `SIZ` patched to an image origin `(ox, oy)` that is a non-zero
       multiple of `2^(N + 15)` in each axis. Each moved stream is written with these tile
@@ -238,23 +239,23 @@ tested against our decode of the unpatched stream and not against OpenJPH.
 
       Every one must give the same decode, the same `packet_index`, the same thumbnail plans
       and prefix decodes, and the same `region` plan as the original stream.
-- [ ] Same file, the rejections. Several tiles: the smallest single tile made one sample
+- [x] Same file, the rejections. Several tiles: the smallest single tile made one sample
       narrower (2x1 tiles), then one sample shorter (1x2), at tile-grid origin (0, 0) and at
       (1, `oy` - 1), parse and then return `Error::Unsupported` from `decode` and from
       `packet_index`, with "tile" in the message. Invalid `SIZ`: `XTOsiz = ox + 1`, and
       `YTOsiz = oy + 1`, fail in `Codestream::parse` with `Error::Codestream`, not
       `Error::Unsupported`.
-- [ ] Unit tests in `range.rs`: decoded sizes of thumbnail plans at an odd origin; the region
+- [x] Unit tests in `range.rs`: decoded sizes of thumbnail plans at an odd origin; the region
       hit test at an odd origin against a brute-force list of precincts.
-- [ ] `tests/malformed.rs` passes unchanged (its byte mutations now reach the new geometry).
-- **Status:** pending
+- [x] `tests/malformed.rs` passes unchanged (its byte mutations now reach the new geometry).
+- **Status:** complete
 
 ### Phase 5: OpenJPH interop and committed fixtures
 
-- [ ] Build the tools if absent, as `scripts/ht-differential.sh` documents
+- [x] Build the tools if absent, as `scripts/ht-differential.sh` documents
       (`scripts/fetch-conformance.sh --with-tools` runs the same build without the block-coder
       oracle). They are already in this sandbox's `target/tools/`.
-- [ ] `tests/openjph_interop.rs`: a new test over `ojph_compress -image_offset {x,y}` streams.
+- [x] `tests/openjph_interop.rs`: a new test over `ojph_compress -image_offset {x,y}` streams.
       Each must parse, report the origin, and decode bit-exactly. The matrix:
       (0, 0) as control; odd in x only, in y only, in both ((1, 0), (0, 1), (5, 3)); even and
       not a power of two ((6, 10)); multiples of 2^N ((32, 96) with 5 levels); the issue's rows
@@ -263,7 +264,7 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       LRCP, RLCP, RPCL, PCRL, CPRL; an origin that straddles 2^15 ((32760, 32765)) under RPCL,
       PCRL and CPRL, once with three components; the shapes 1x21 at (5, 0), 37x1 at (0, 7),
       1x1 at (1, 1), (3, 3) and (2, 2), 2x2 at (1, 1).
-- [ ] Same test, tile-grid origins, each of one tile and each decoding bit-exactly with the
+- [x] Same test, tile-grid origins, each of one tile and each decoding bit-exactly with the
       image origin and the tile-grid origin reported as written:
 
       | Image | `-image_offset` | `-tile_offset` | Other options |
@@ -277,14 +278,14 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       Each is also compared with the stream the same command writes without `-tile_offset`
       and `-tile_size`: the two files must differ only inside the four tile-grid fields of
       `SIZ`. That is the measured fact the fixture check below stands on.
-- [ ] Same test: for a subset that includes the odd, the precinct, the straddling and the
+- [x] Same test: for a subset that includes the odd, the precinct, the straddling and the
       empty-resolution cases, and `-image_offset {5,3}` with `-tile_offset {2,1}`,
       `decode_to_resolution(r)` equals `ojph_expand -skip_res` in size and samples at every `r`.
-- [ ] Same test, several tiles stay rejected: `-image_offset {5,3}` with `-tile_size {16,16}`
+- [x] Same test, several tiles stay rejected: `-image_offset {5,3}` with `-tile_size {16,16}`
       (3x2 tiles), and `-image_offset {5,3} -tile_offset {2,1} -tile_size {39,23}` (2x1 tiles,
       one sample short of a single tile), parse and then return `Error::Unsupported` from
       `decode`, with "tile" in the message.
-- [ ] The test prints how many streams it verified. Run it with `--nocapture` and keep the
+- [x] The test prints how many streams it verified. Run it with `--nocapture` and keep the
       output: no `skipping:` line, the count, and the OpenJPH commit, for progress.md and the PR.
 - [ ] Commit three OpenJPH-made streams of about 1 KB under `fixtures/codestreams/`, each with a
       `.md` sibling giving the image formula, the exact `ojph_compress` command and the OpenJPH
@@ -299,7 +300,7 @@ tested against our decode of the unpatched stream and not against OpenJPH.
       file at every resolution. (2, 1) is the case of the review. No fourth fixture is
       committed: the interop test above shows that such a rewrite is what OpenJPH itself
       writes.
-- **Status:** pending
+- **Status:** in_progress
 
 ### Phase 6: Benchmark, documentation, gates
 
