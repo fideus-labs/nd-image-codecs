@@ -137,9 +137,11 @@ fn err_unsupported(message: &str) -> Error {
 ///
 /// The resolution is `[trx0, trx1) x [try0, try1)` on its own grid and its precincts are the
 /// cells of a partition anchored at coordinate 0 of that grid, with exponents `exp`. The
-/// rectangle is taken to the resolution by halving, floor at both ends, and kept inside the
-/// resolution: on the first column of an image at an odd origin it maps one before the
-/// resolution's first sample.
+/// rectangle is clipped to the image, then taken to the resolution by halving, floor at both
+/// ends. A rectangle that starts past the image's last column or row holds no sample of it and
+/// hits no precinct, even where halving would floor its start onto the resolution's last
+/// sample. Where the origin is not a multiple of `2^(levels - res)`, the image's first columns
+/// or rows floor to one before the resolution's first sample and are kept at that sample.
 fn precinct_hit(
     canvas: Canvas,
     levels: u8,
@@ -150,12 +152,18 @@ fn precinct_hit(
 ) -> bool {
     let shift = u32::from(levels - res);
     let region = canvas.resolution(levels, res);
+    let x_end = x_end.min(canvas.x1.saturating_sub(1) as u64);
+    let y_end = y_end.min(canvas.y1.saturating_sub(1) as u64);
+    if region.is_empty() || x_start > x_end || y_start > y_end {
+        return false;
+    }
     let grid = crate::geometry::precinct_grid(canvas, levels, res, exp.0, exp.1);
-    let within = |v: u64, lo: usize, hi: usize| (v >> shift).min(hi as u64).max(lo as u64);
-    let x0 = within(x_start, region.x0, region.x1);
-    let y0 = within(y_start, region.y0, region.y1);
-    let x1 = within(x_end, region.x0, region.x1.saturating_sub(1));
-    let y1 = within(y_end, region.y0, region.y1.saturating_sub(1));
+    // Halving a sample of the image never passes the resolution's last sample.
+    let within = |v: u64, lo: usize| (v >> shift).max(lo as u64);
+    let x0 = within(x_start, region.x0);
+    let y0 = within(y_start, region.y0);
+    let x1 = within(x_end, region.x0);
+    let y1 = within(y_end, region.y0);
     // The precinct by its absolute index in the partition.
     let px = (grid.px0 + position.0) as u64;
     let py = (grid.py0 + position.1) as u64;
@@ -706,7 +714,9 @@ mod tests {
         let exp = |r: u8| [(2u8, 3u8), (3, 2), (3, 3), (4, 3)][usize::from(r)];
         let (mut hits, mut misses) = (0, 0);
         // Rectangles relative to the image's first sample: single samples at the corners and
-        // inside, the whole image, bands across it.
+        // inside, the whole image, bands across it, and rectangles that leave the image on the
+        // right or at the bottom, partly or wholly. Its extent, 77 x 52, is not a multiple of
+        // any precinct size, so the last precinct of each resolution reaches past the image.
         for (rx, ry, rw, rh) in [
             (0usize, 0usize, 1usize, 1usize),
             (0, 0, 64, 45),
@@ -716,6 +726,10 @@ mod tests {
             (0, 20, 64, 1),
             (31, 22, 2, 2),
             (0, 0, 2, 45),
+            (60, 40, 10, 10),
+            (64, 0, 10, 1),
+            (0, 45, 1, 3),
+            (70, 50, 5, 5),
         ] {
             let (xs, ys) = (canvas.x0 + rx, canvas.y0 + ry);
             let (xe, ye) = (xs + rw - 1, ys + rh - 1);
@@ -723,11 +737,11 @@ mod tests {
                 let k = levels - r;
                 let region = canvas.resolution(levels, r);
                 let (ppx, ppy) = exp(r);
-                // Every sample of the rectangle, taken to the resolution and kept inside it,
-                // and the precinct cell it falls in.
+                // Every sample of the rectangle that is in the image, taken to the resolution
+                // and kept inside it, and the precinct cell it falls in.
                 let mut cells = alloc::collections::BTreeSet::new();
-                for y in ys..=ye {
-                    for x in xs..=xe {
+                for y in ys..=ye.min(canvas.y1 - 1) {
+                    for x in xs..=xe.min(canvas.x1 - 1) {
                         let u = (x >> k).clamp(region.x0, region.x1 - 1);
                         let v = (y >> k).clamp(region.y0, region.y1 - 1);
                         cells.insert((u >> ppx, v >> ppy));

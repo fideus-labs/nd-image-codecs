@@ -472,8 +472,6 @@ fn thumbnail_plans_stay_within_the_bytes_per_pixel_budget() {
     );
 }
 
-/// `ndic inspect` reports where the image and the tile grid start on the reference grid when
-/// either is not at the origin, and says nothing more for a stream at the origin.
 #[test]
 fn expand_partial_refuses_a_prefix_of_headers_only_at_a_canvas_origin() {
     // `ojph-origin-empty-resolution-1x21.j2c`, whose resolutions 0 and 1 hold no sample, with
@@ -517,6 +515,8 @@ fn expand_partial_refuses_a_prefix_of_headers_only_at_a_canvas_origin() {
     assert!(stderr.contains("covers no complete resolution"), "{stderr}");
 }
 
+/// `ndic inspect` reports where the image and the tile grid start on the reference grid when
+/// either is not at the origin, and says nothing more for a stream at the origin.
 #[test]
 fn inspect_reports_a_canvas_origin() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
