@@ -18,7 +18,7 @@ use ndic_core::{
 use ndic_htj2k::dwt;
 
 use crate::geometry::{
-    Band, bands_of_resolution, effective_cb, packet_sequence, precinct_block_range, precinct_grid,
+    Band, bands_of_resolution, effective_cb, packet_visits, precinct_block_range, precinct_grid,
 };
 use crate::markers::{
     self, Cap, Cod, ComponentSiz, Siz, com_payload, plt_payload, push_segment, tlm_payload,
@@ -267,9 +267,8 @@ fn encode_within(
     // Every packet takes at least one byte of `PLT`, so small precincts on a large plane can
     // need more entries than the tile-part's `PLT` segments hold. Counted from the geometry, so
     // such a stream is turned down before any block is coded rather than after.
-    if params.emit_tlm_plt
-        && packet_count(width, height, comps.len(), params)? > plt_segments * (PLT_PAYLOAD_MAX - 1)
-    {
+    let packets = packet_count(width, height, comps.len(), params)?;
+    if params.emit_tlm_plt && packets > plt_segments * (PLT_PAYLOAD_MAX - 1) {
         return Ok(None);
     }
 
@@ -302,29 +301,33 @@ fn encode_within(
     // ---- packets in progression order ---------------------------------
     // A resolution wider or taller than its precinct size splits into several precincts, each a
     // packet holding its share of every band's code-blocks. That holds for explicit sizes and
-    // for the maximal 2^15 alike.
-    let packet_order = packet_sequence(
-        cod.progression,
-        comps.len(),
-        levels,
-        |r| {
-            let (ppx, ppy) = cod.precinct_exp(r);
-            precinct_grid(width, height, levels, r, ppx, ppy)
-        },
-        |r| cod.precinct_exp(r),
-    );
+    // for the maximal 2^15 alike. The order is generated each time it is walked, once for the
+    // headers and once for the output, rather than held: small precincts make millions of
+    // packets.
+    let packet_order = || {
+        packet_visits(
+            cod.progression,
+            comps.len(),
+            levels,
+            |r| {
+                let (ppx, ppy) = cod.precinct_exp(r);
+                precinct_grid(width, height, levels, r, ppx, ppy)
+            },
+            |r| cod.precinct_exp(r),
+        )
+    };
     // Headers come first, so the tile-part's length and its PLT are known before any block data
     // is written, and the data moves once, straight into the codestream. Small precincts make a
     // packet per few samples, so what a packet keeps until then is its header bytes, in one
-    // buffer shared by all, and its length; its blocks stay in the band grids.
+    // buffer shared by all, and two 32-bit lengths; its blocks stay in the band grids.
     let mut headers = Vec::new();
-    let mut header_ends = Vec::with_capacity(packet_order.len());
-    let mut packet_lengths = Vec::with_capacity(packet_order.len());
+    let mut header_lengths = Vec::with_capacity(packets);
+    let mut packet_lengths = Vec::with_capacity(packets);
     let mut body_len = 0usize;
     // The precinct a header is built from. Each block belongs to one precinct, so it moves in
     // from its grid and back out, never copied; the vectors are reused from packet to packet.
     let mut precinct: Vec<BandBlocks> = Vec::new();
-    for &(c, r, px, py) in &packet_order {
+    for (c, r, px, py) in packet_order() {
         let layout = &layouts[usize::from(r)];
         let grids = &mut resolutions[c][usize::from(r)];
         precinct.resize_with(grids.len(), BandBlocks::default);
@@ -335,13 +338,15 @@ fn encode_within(
             held.blocks
                 .extend(grid_indices(range, grid.nx).map(|i| grid.blocks[i].take()));
         }
-        let header_start = headers.len();
-        headers.extend_from_slice(&packet_header(&precinct));
-        header_ends.push(headers.len());
-        let len = headers.len() - header_start
-            + included(&precinct).map(|cb| cb.data.len()).sum::<usize>();
+        let header = packet_header(&precinct);
+        headers.extend_from_slice(&header);
+        let len = header.len() + included(&precinct).map(|cb| cb.data.len()).sum::<usize>();
+        // Both truncate only past 4 GiB, a tile-part the `Psot` check below refuses.
         #[allow(clippy::cast_possible_truncation)]
-        packet_lengths.push(len as u32);
+        {
+            header_lengths.push(header.len() as u32);
+            packet_lengths.push(len as u32);
+        }
         body_len += len;
         for ((band, grid), held) in layout.bands.iter().zip(grids.iter_mut()).zip(&mut precinct) {
             let range = layout.precinct_range(band, px, py);
@@ -456,7 +461,8 @@ fn encode_within(
     // Each packet's header, then its included blocks' data, band by band and each band's blocks
     // in raster order: the order `included` gave its length in.
     let mut header_start = 0;
-    for (&(c, r, px, py), &header_end) in packet_order.iter().zip(&header_ends) {
+    for ((c, r, px, py), &header_len) in packet_order().zip(&header_lengths) {
+        let header_end = header_start + header_len as usize;
         out.extend_from_slice(&headers[header_start..header_end]);
         header_start = header_end;
         let layout = &layouts[usize::from(r)];
