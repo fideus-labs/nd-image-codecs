@@ -35,7 +35,7 @@ from zarr.core.dtype import Int32, Int64
 from zarr.registry import register_codec
 
 from . import _lift
-from ._precincts import check_precincts
+from ._precincts import check_precincts, plain_levels
 
 if TYPE_CHECKING:
     from zarr.core.buffer import Buffer, NDBuffer
@@ -176,6 +176,8 @@ class Htj2kCodec(ArrayBytesCodec):
     precincts: tuple[tuple[int, int], ...] | None = None
 
     def __post_init__(self) -> None:
+        # A plain `int`, so the metadata is JSON: `json.dumps` refuses a NumPy integer.
+        object.__setattr__(self, "xy_levels", plain_levels(self.xy_levels))
         if not 0 <= int(self.xy_levels) <= 32:
             raise ValueError("htj2k: xy_levels must be in 0..=32")
         if self.progression not in _HTJ2K_PROGRESSIONS:

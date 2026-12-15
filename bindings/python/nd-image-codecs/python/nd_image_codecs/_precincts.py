@@ -29,6 +29,16 @@ def _is_int(value: Any) -> bool:
     return isinstance(value, Integral) and not isinstance(value, bool)
 
 
+def plain_levels(xy_levels: Any) -> Any:
+    """Return ``xy_levels`` as a Python ``int`` when it is an integer of any kind, else as given.
+
+    The value goes into codec metadata, which is JSON, and ``json.dumps`` refuses a NumPy
+    integer. A value that is not an integer is not truncated: it is left for the checks to
+    refuse.
+    """
+    return int(xy_levels) if _is_int(xy_levels) else xy_levels
+
+
 def check_precincts(
     precincts: Any,
     xy_levels: int,

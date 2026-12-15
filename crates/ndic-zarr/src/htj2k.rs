@@ -503,24 +503,25 @@ pub fn decode_plane(header: &ChunkHeader, plane_bytes: &[u8]) -> Result<Vec<i32>
     if let Some(stored) = header.stored_plane(plane_bytes)? {
         return stored.widen();
     }
-    let decoded = Codestream::parse(plane_bytes)?.decode()?;
-    if decoded.width != header.plane_width() as usize
-        || decoded.height != header.plane_height() as usize
-        || decoded.comps.len() != 1
-    {
+    let codestream = Codestream::parse(plane_bytes)?;
+    // Compared before decoding, because decoding allocates the planes `SIZ` declares: a plane
+    // of a few bytes can declare 32768 x 32768, while the chunk header's plane is the array's.
+    let siz = &codestream.siz;
+    if (siz.comps.len(), siz.ysiz, siz.xsiz) != (1, header.plane_height(), header.plane_width()) {
         return Err(Error::Codestream {
             offset: 0,
             message: format!(
-                "plane decodes to {}x{}x{}, chunk header declares {}x{}x1",
-                decoded.comps.len(),
-                decoded.height,
-                decoded.width,
+                "plane declares {}x{}x{}, chunk header declares {}x{}x1",
+                siz.comps.len(),
+                siz.ysiz,
+                siz.xsiz,
                 header.plane_height(),
                 header.plane_width()
             ),
         });
     }
-    Ok(decoded.comps.into_iter().next().expect("one component"))
+    // A full decode is the size `SIZ` declares.
+    Ok(codestream.decode()?.comps.swap_remove(0))
 }
 
 /// Decodes an `htj2k` chunk back to native-endian `dtype` elements in C
@@ -819,6 +820,50 @@ mod tests {
         let err = decode_chunk(&chunk, &shape, SampleType::U16).unwrap_err();
         assert!(matches!(err, Error::Codestream { .. }), "{err}");
         assert_eq!(err.to_string(), corrupt.to_string());
+    }
+
+    /// A plane whose `SIZ` declares more than the chunk header is refused before it is decoded.
+    /// Patched to 32768 x 32768, the all-zero plane is still one empty packet, so decoding it
+    /// first would allocate 4 GiB of coefficients only to find the mismatch.
+    #[test]
+    fn a_plane_declaring_more_than_the_chunk_header_is_refused_before_decoding() {
+        let shape = [16, 16];
+        let bytes = vec![0_u8; 16 * 16 * 2];
+        let config = Htj2kConfig {
+            xy_levels: 0,
+            ..Htj2kConfig::default()
+        };
+        let mut chunk = encode_chunk(&bytes, &shape, SampleType::U16, &config).unwrap();
+        let (header, ranges) = plane_ranges(&chunk).unwrap();
+        let (offset, len) = ranges[0];
+        // `SOC`, then `SIZ`: its marker, `Lsiz` and `Rsiz`, then `Xsiz` and `Ysiz`, the image
+        // offsets, and `XTsiz` and `YTsiz`, the one tile's size.
+        assert_eq!(chunk[offset..offset + 4], [0xFF, 0x4F, 0xFF, 0x51]);
+        for field in [8, 12, 24, 28].map(|at| offset + at) {
+            assert_eq!(chunk[field..field + 4], 16_u32.to_be_bytes());
+            chunk[field..field + 4].copy_from_slice(&32768_u32.to_be_bytes());
+        }
+        let plane = &chunk[offset..offset + len];
+        assert_eq!(
+            Codestream::parse(plane)
+                .unwrap()
+                .packet_index()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let err = decode_plane(&header, plane).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "malformed codestream at byte 0: plane declares 1x32768x32768, chunk header declares \
+             16x16x1"
+        );
+        let err = decode_chunk(&chunk, &shape, SampleType::U16).unwrap_err();
+        assert!(
+            err.to_string().contains("plane declares 1x32768x32768"),
+            "{err}"
+        );
     }
 
     /// The same holds for an earlier plane that does not decode: a stored `uint32` plane is

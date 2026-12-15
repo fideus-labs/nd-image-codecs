@@ -10,14 +10,14 @@
 extern crate alloc;
 
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use ndic_core::{Error, Result};
 use ndic_htj2k::{BlockPasses, dwt};
 
 use crate::geometry::{
-    bands_of_resolution, effective_cb, packet_sequence, packet_visits, precinct_block_range,
-    precinct_grid,
+    bands_of_resolution, effective_cb, packet_visits, precinct_block_range, precinct_grid,
 };
 use crate::markers::{self, Cap, Cod, Siz, Sot, parse_com, parse_plt, parse_tlm};
 use crate::packet::{ParseBand, parse_packet_header};
@@ -28,6 +28,32 @@ fn err(offset: usize, message: &str) -> Error {
         offset,
         message: message.into(),
     }
+}
+
+/// `ncomps` zeroed planes of `width x height` coefficients, or an error where
+/// they cannot be had.
+///
+/// A valid stream of a few bytes declares a plane of up to 2^30 samples per
+/// byte: one empty packet covers a 32768 x 32768 precinct. So the planes are
+/// sized with checked arithmetic and reserved fallibly. `vec!` would abort the
+/// process where the allocator gives out, and on wasm32, whose allocations stop
+/// at `isize::MAX` (2 GiB), would trap the instance before asking it.
+fn zeroed_planes(ncomps: usize, width: usize, height: usize) -> Result<Vec<Vec<i32>>> {
+    let refuse = || Error::Unsupported {
+        message: alloc::format!(
+            "{ncomps} plane(s) of {width} x {height} coefficients do not fit in memory"
+        ),
+    };
+    let samples = width.checked_mul(height).ok_or_else(refuse)?;
+    let mut planes = Vec::new();
+    planes.try_reserve_exact(ncomps).map_err(|_| refuse())?;
+    for _ in 0..ncomps {
+        let mut plane = Vec::new();
+        plane.try_reserve_exact(samples).map_err(|_| refuse())?;
+        plane.resize(samples, 0);
+        planes.push(plane);
+    }
+    Ok(planes)
 }
 
 /// The payload of the marker segment at `pos` whose `Lmar` is `len`, paired
@@ -384,10 +410,10 @@ impl<'a> Codestream<'a> {
         )
     }
 
-    /// The packet visit order: `(comp, res, px, py)` per the progression
-    /// (T.800 §B.12, single tile, one layer).
-    fn packet_sequence(&self) -> Vec<(usize, u8, usize, usize)> {
-        packet_sequence(
+    /// The packet visit order, `(comp, res, px, py)` per the progression
+    /// (T.800 §B.12, single tile, one layer), generated as it is visited.
+    fn packet_order(&self) -> Box<dyn Iterator<Item = (usize, u8, usize, usize)> + '_> {
+        packet_visits(
             self.cod.progression,
             self.siz.comps.len(),
             self.cod.decomps,
@@ -456,11 +482,10 @@ impl<'a> Codestream<'a> {
         }
 
         // The counts agree, so the order has exactly one packet per `PLT`
-        // entry and the zip below pairs them all.
-        let order = self.packet_sequence();
-        debug_assert_eq!(order.len(), listed);
-        let mut spans = Vec::with_capacity(order.len());
-        let mut order = order.into_iter();
+        // entry and the zip below pairs them all. It is generated as it is
+        // zipped: held whole, it would cost as much again as the spans.
+        let mut spans = Vec::with_capacity(listed);
+        let mut order = self.packet_order();
         for tp in &self.tile_parts {
             let mut off = tp.body.start;
             for (&len, (comp, res, px, py)) in tp.plt.iter().zip(order.by_ref()) {
@@ -491,7 +516,9 @@ impl<'a> Codestream<'a> {
     /// Decodes resolutions `0..=max_res`, returning the reduced image.
     ///
     /// # Errors
-    /// [`Error::Codestream`] on malformed packets or block data.
+    /// [`Error::Codestream`] on malformed packets or block data;
+    /// [`Error::Unsupported`] for a stream this reader does not decode, or
+    /// planes larger than the target can allocate.
     #[allow(clippy::too_many_lines, clippy::similar_names)]
     pub fn decode_to_resolution(&self, max_res: u8) -> Result<Decoded> {
         self.check_supported()?;
@@ -541,7 +568,7 @@ impl<'a> Codestream<'a> {
         // Resolutions `0..=max_res` fill the top-left `out_w x out_h` of the
         // Mallat plane, so that region is all a reduced decode allocates.
         let (out_w, out_h) = dwt::level_dims(width, height, levels - max_res);
-        let mut planes = alloc::vec![alloc::vec![0i32; out_w * out_h]; ncomps];
+        let mut planes = zeroed_planes(ncomps, out_w, out_h)?;
         let (cbw_n, cbh_n) = self.cod.cb_size();
         let uses_sop = self.cod.scod & 2 != 0;
         let uses_eph = self.cod.scod & 4 != 0;
@@ -555,13 +582,7 @@ impl<'a> Codestream<'a> {
         // past it are never enumerated either, and the ones before it are
         // each a byte on hand.
         let mut unread = self.packets_through(max_res);
-        let visits = packet_visits(
-            self.cod.progression,
-            ncomps,
-            levels,
-            |r| self.precinct_grid(r),
-            |r| self.cod.precinct_exp(r),
-        );
+        let visits = self.packet_order();
 
         let mut cursor = 0usize;
         // One block buffer for the whole decode. `decode_block` fully overwrites its
@@ -727,5 +748,21 @@ mod tests {
         // `Lmar` below the two bytes it counts itself.
         assert_eq!(segment(&data, 4, 1), None);
         assert_eq!(segment(&data, 4, 0), None);
+    }
+
+    /// A plane the target cannot hold is an error, not an abort, and is
+    /// refused without being allocated: these sizes would not fit any
+    /// address space.
+    #[test]
+    fn planes_too_large_to_allocate_are_refused() {
+        let planes = zeroed_planes(3, 5, 4).unwrap();
+        assert_eq!(planes, alloc::vec![alloc::vec![0i32; 20]; 3]);
+        assert!(
+            zeroed_planes(0, usize::MAX, usize::MAX).is_err(),
+            "product overflows"
+        );
+        // `usize::MAX / 4` samples is more than `isize::MAX` bytes of `i32`.
+        let message = zeroed_planes(1, usize::MAX / 4, 1).unwrap_err().to_string();
+        assert!(message.contains("do not fit in memory"), "{message}");
     }
 }
