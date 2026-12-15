@@ -97,7 +97,8 @@ entry 0 is the lowest resolution, and each next entry the next finer one. A
 list shorter than `xy_levels + 1` repeats its last entry for every finer
 resolution, so `[[256, 256]]` means 256×256 everywhere and
 `[[128, 128], [256, 256]]` means 128×128 at the lowest resolution and 256×256
-above it. Each side is a power of two up to 32768. The builder copies the list
+above it. Each side is a power of two from 1 to 32768, and at least 2 above the
+lowest resolution. The builder copies the list
 into the `htj2k` configuration as given, after checking it against the
 `xy_levels` it emits. It lowers `xy_levels` for a small chunk plane (3 levels
 for 64×64, 4 for 128×128), so a list with one entry per resolution of the

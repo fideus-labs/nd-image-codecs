@@ -82,7 +82,8 @@ pub struct CompressArgs {
     /// `256x256` or `128x128,256x256`. The first entry is the coarsest
     /// resolution (the LL band) and each next entry the next finer one; the
     /// last entry repeats for every remaining finer resolution. Each side is
-    /// a power of two up to 32768. Omit for maximal precincts.
+    /// a power of two from 1 to 32768, and at least 2 for every resolution
+    /// above the coarsest. Omit for maximal precincts.
     #[arg(long, value_delimiter = ',', value_parser = parse_precinct, value_name = "WxH")]
     pub precincts: Option<Vec<[u32; 2]>>,
     /// Raw input dimensions as `WxH`.
