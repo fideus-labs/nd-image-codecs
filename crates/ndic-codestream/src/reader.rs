@@ -3,10 +3,11 @@
 //!
 //! Supported scope: single tile anchored at the canvas origin, HT blocks,
 //! one quality layer, reversible 5/3, maximal or explicit precincts under
-//! any of the five progression orders, as `COD` names it (no `POC`). Decoding takes unsigned components of
-//! up to 31 bits (the samples decode to `i32`); the packet index takes any
-//! depth. Multi-component streams decode independently, with the reversible
-//! colour transform (RCT) inverted when `COD` signals it.
+//! any of the five progression orders, as `COD` names it (no `POC`).
+//! Decoding takes unsigned components of up to 31 bits (the samples decode
+//! to `i32`); the packet index takes any depth. Multi-component streams
+//! decode independently, with the reversible colour transform (RCT)
+//! inverted when `COD` signals it.
 
 extern crate alloc;
 
