@@ -447,7 +447,8 @@ fn precincts_plt_cannot_index_are_refused_before_coding() {
         Err(Error::InvalidArgument { message }) => assert_eq!(
             message,
             "the precincts give 16777216 packets, more than the 16639744 the PLT segments of \
-             one tile-part can index; use larger precincts, or write no PLT index"
+             one tile-part can index; use larger precincts, or set EncodeParams::emit_tlm_plt \
+             to false"
         ),
         other => panic!("expected a refusal, got {other:?}"),
     }

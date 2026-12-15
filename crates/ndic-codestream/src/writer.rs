@@ -143,12 +143,13 @@ fn unindexable(packets: usize, segments: usize) -> Error {
     let message = if packets > capacity {
         alloc::format!(
             "the precincts give {packets} packets, more than the {capacity} the PLT segments \
-             of one tile-part can index; use larger precincts, or write no PLT index"
+             of one tile-part can index; use larger precincts, or set \
+             EncodeParams::emit_tlm_plt to false"
         )
     } else {
         alloc::format!(
             "the {packets} packet lengths need more than the {segments} PLT segments of one \
-             tile-part; use larger precincts, or write no PLT index"
+             tile-part; use larger precincts, or set EncodeParams::emit_tlm_plt to false"
         )
     };
     Error::InvalidArgument { message }
@@ -739,14 +740,14 @@ mod tests {
         assert_eq!(
             late,
             "invalid argument: the 16639744 packet lengths need more than the 256 PLT segments \
-             of one tile-part; use larger precincts, or write no PLT index"
+             of one tile-part; use larger precincts, or set EncodeParams::emit_tlm_plt to false"
         );
         let early = unindexable(MAX_INDEXED_PACKETS + 1, PLT_SEGMENTS).to_string();
         assert_eq!(
             early,
             "invalid argument: the precincts give 16639745 packets, more than the 16639744 the \
-             PLT segments of one tile-part can index; use larger precincts, or write no PLT \
-             index"
+             PLT segments of one tile-part can index; use larger precincts, or set \
+             EncodeParams::emit_tlm_plt to false"
         );
     }
 }
