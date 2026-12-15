@@ -58,11 +58,26 @@ The plan is in `task_plan.md`, the evidence in `findings.md`.
 
 ### Phase 2: 5/3 transform at an origin (`ndic-htj2k`)
 
-- **Status:** pending
+- **Status:** complete
 - Actions taken:
-  -
+  - `dwt/mod.rs`: `level_span` (one axis after `l` halvings, by `div_ceil(2)`), the odd-start
+    lines `ana_53_odd` / `syn_53_odd`, and the public scalar pair `forward_53_at` /
+    `inverse_53_at`. `forward_53`, `inverse_53`, `ana_53`, `syn_53` are not edited.
+  - `dwt/simd.rs`: `synthesize_row_odd`, `inverse_level_at` and the public `inverse_53_at`.
+    Origin (0, 0) returns into `inverse_53`; a level whose two start coordinates are even
+    calls the existing `inverse_level`. Nothing inside `mod neon`, `mod avx2`, `mod portable`,
+    `synthesize_row`, `inverse_level` or `forward_level` changed, and there is no new `unsafe`.
+  - `inverse_level_at` is written for any parity (the plan asked for the odd ones only): one
+    formula with `p = y_odd`, where low row `j` is output row `2j + p`. With both parities
+    even it is tested equal to `inverse_level`, which is the check the plan asked for.
+  - Both origin-plus-size sums are `checked_add` and return `Error::InvalidArgument`.
+  - Module headers of both files state the scope.
+  - Two expectations of my own tests were wrong and were corrected, not the code: the halving
+    of `usize::MAX - 1`, and a ramp at an odd start, whose first and last details have one
+    neighbor and are not zero.
 - Files created/modified:
-  -
+  - `crates/ndic-htj2k/src/dwt/mod.rs`
+  - `crates/ndic-htj2k/src/dwt/simd.rs`
 
 ### Phase 3: Geometry on the reference grid (`ndic-codestream::geometry`)
 
@@ -134,7 +149,8 @@ Results of the implementation go below this line.
 
 | Test | Input | Expected | Actual | Status |
 |------|-------|----------|--------|--------|
-|      |       |          |        |        |
+| `cargo test -p ndic-htj2k` | Phase 2 | all pass | 35 + 3 + 1 passed (22 + 3 + 1 before), 0 failed | pass |
+| `cargo clippy -p ndic-htj2k --all-targets` | Phase 2 | no warning | no warning | pass |
 
 ## Error Log
 

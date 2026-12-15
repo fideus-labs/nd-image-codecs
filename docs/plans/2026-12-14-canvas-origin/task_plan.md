@@ -26,13 +26,12 @@ fixtures and the benchmark are as approved.
 
 ## Next Step
 
-Phase 2, first item: add the scalar `forward_53_at` and `inverse_53_at` to
-`crates/ndic-htj2k/src/dwt/mod.rs`, with their tests.
+Phase 3, first item: add `Canvas` to `crates/ndic-codestream/src/geometry.rs` and move
+`bands_of_resolution` to the extents of the Design table.
 
 ## Current Phase
 
-Phase 2 (Phase 1, discovery and this plan, is complete; the plan is approved with the revision
-above)
+Phase 3 (Phases 1 and 2 are complete)
 
 ## Context
 
@@ -149,31 +148,31 @@ tested against our decode of the unpatched stream and not against OpenJPH.
 
 ### Phase 2: 5/3 transform at an origin (`ndic-htj2k`)
 
-- [ ] `dwt/mod.rs`: `pub fn forward_53_at` and `pub fn inverse_53_at`
+- [x] `dwt/mod.rs`: `pub fn forward_53_at` and `pub fn inverse_53_at`
       `(plane, origin: (usize, usize), width, height, levels)`, the scalar reference for any
       origin. Level `l` works on `[ceil(x0/2^l), ceil(x1/2^l))` by `[ceil(y0/2^l), ..)`,
       obtained by halving with `div_ceil(2)` as `level_dims` does (no shift by a level count).
       Low samples are the even absolute coordinates and are stored first. A one-sample line at
       an odd coordinate is doubled on analysis and `>> 1` on synthesis. Empty level regions are
       skipped. Pass order as today. `forward_53` and `inverse_53` are not edited.
-- [ ] `dwt/simd.rs`: `pub fn inverse_53_at`, same signature. Origin (0, 0) returns
+- [x] `dwt/simd.rs`: `pub fn inverse_53_at`, same signature. Origin (0, 0) returns
       `inverse_53(..)`. Otherwise, per level: both start coordinates even calls the existing
       `inverse_level`; any other parity calls the new `inverse_level_at`, which uses the same
       row kernels, `split_three`, `lift_band`, and a new `synthesize_row_odd`. The `high`
       scratch holds `height.div_ceil(2)` rows. findings.md has the odd-start equations.
-- [ ] Tests in `dwt/mod.rs`: at origin (0, 0) the `_at` pair equals `forward_53` /
+- [x] Tests in `dwt/mod.rs`: at origin (0, 0) the `_at` pair equals `forward_53` /
       `inverse_53`; `inverse_53_at(forward_53_at(x)) == x` over sizes (1x1, 1xn, nx1, 2x2, odd,
       65x33) by origins (all four parities, (5, 3), (6, 10), (32767, 65535)) by levels 0..=5,
       plus a proptest; hand-computed lines (one sample at an odd coordinate, two samples at an
       odd start, a DC plane at an odd origin has zero details); a transform at an origin that
       is a multiple of `2^levels` equals the transform at (0, 0).
-- [ ] Tests in `dwt/simd.rs`: `simd::inverse_53_at` equals the scalar `inverse_53_at`
+- [x] Tests in `dwt/simd.rs`: `simd::inverse_53_at` equals the scalar `inverse_53_at`
       bit-exactly over the same matrix, with rows on both sides of `LONG_BAND` (128);
       `inverse_level_at` with even parity equals `inverse_level`.
-- [ ] Module headers of `dwt/mod.rs` and `dwt/simd.rs` state the new scope (5/3 at any origin;
+- [x] Module headers of `dwt/mod.rs` and `dwt/simd.rs` state the new scope (5/3 at any origin;
       9/7 and the forward SIMD lane at the origin only).
-- [ ] `cargo test -p ndic-htj2k` and `cargo clippy -p ndic-htj2k --all-targets` are clean
-- **Status:** pending
+- [x] `cargo test -p ndic-htj2k` and `cargo clippy -p ndic-htj2k --all-targets` are clean
+- **Status:** complete
 
 ### Phase 3: Geometry on the reference grid (`ndic-codestream::geometry`)
 
