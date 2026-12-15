@@ -624,7 +624,8 @@ fn syn_97_1d(x: &mut [f32], low: &mut [f32], high: &mut [f32]) {
 }
 
 pub(crate) fn check_geometry(len: usize, width: usize, height: usize) -> Result<()> {
-    if width == 0 || height == 0 || len < width * height {
+    // `checked_mul`: an area past `usize::MAX` is no buffer's, and must not wrap to a small one.
+    if width == 0 || height == 0 || width.checked_mul(height).is_none_or(|area| len < area) {
         return Err(Error::InvalidArgument {
             message: "plane buffer smaller than width * height".into(),
         });
@@ -802,6 +803,13 @@ mod tests {
         // An origin the plane's far edge cannot be computed from.
         assert!(forward_53_at(&mut p, (usize::MAX, 0), 4, 2, 1).is_err());
         assert!(inverse_53_at(&mut p, (0, usize::MAX - 1), 4, 2, 1).is_err());
+        // A width times height past `usize::MAX`, which would wrap to 0 and pass.
+        let huge = usize::MAX / 2 + 1;
+        let mut empty: Vec<i32> = Vec::new();
+        assert!(forward_53(&mut empty, huge, 2, 0).is_err());
+        assert!(forward_53_at(&mut empty, (0, 0), huge, 2, 0).is_err());
+        assert!(inverse_53_at(&mut empty, (1, 1), 2, huge, 0).is_err());
+        assert!(simd::inverse_53_at(&mut empty, (1, 1), huge, 2, 0).is_err());
     }
 
     /// Plane sizes the transform at an origin is swept over: degenerate lines, both parities
