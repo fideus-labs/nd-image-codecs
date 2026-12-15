@@ -230,6 +230,27 @@ def test_a_precincts_value_that_is_not_a_list_of_pairs_is_refused(
     assert str(refusal.value) == message
 
 
+def test_a_list_too_long_is_refused_before_its_entries_are_read() -> None:
+    # At most 33 entries ever fit, so the length is checked first: entries past it are
+    # neither checked nor copied, and the refusal is the length's, even when they are not
+    # pairs at all.
+    precincts = [[64, 64]] * 6 + ["not a pair"] * 100_000
+    with pytest.raises(ValueError) as refusal:
+        codec_series(ZYX, [32, 256, 256], "uint16", "nd-lift-ht", precincts=precincts)
+    assert str(refusal.value) == (
+        "precincts has 100006 entries, but xy_levels = 5 gives 6 resolutions; give at most one "
+        "[width, height] per resolution, coarsest first"
+    )
+    # A lowered level count keeps its own message.
+    with pytest.raises(ValueError) as refusal:
+        codec_series(ZYX, [16, 64, 64], "uint16", "nd-lift-ht", precincts=[[4, 4]] * 4 + [None])
+    assert str(refusal.value) == (
+        "precincts has 5 entries, but the builder lowers xy_levels from 5 to 3 for the "
+        "64 x 64 (y, x) chunk plane, and a list for xy_levels = 3 has at most 4; shorten "
+        "it, or give a single entry to use one size at every resolution"
+    )
+
+
 def test_one_precinct_entry_is_never_too_long() -> None:
     # An 8 x 8 chunk plane gets no decomposition: one resolution, one entry.
     configuration = htj2k([1, 8, 8], precincts=[[64, 64]])

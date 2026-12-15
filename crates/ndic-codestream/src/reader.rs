@@ -454,7 +454,8 @@ impl<'a> Codestream<'a> {
     ///
     /// # Errors
     /// [`Error::Unsupported`] when the stream carries no `TLM`/`PLT`;
-    /// [`Error::Codestream`] when the index is inconsistent.
+    /// [`Error::Codestream`] when the index is inconsistent or lists a
+    /// zero-length packet.
     pub fn packet_index(&self) -> Result<Vec<PacketSpan>> {
         self.check_supported()?;
         if self.tile_parts.iter().any(|tp| tp.plt.is_empty()) {
@@ -504,6 +505,13 @@ impl<'a> Codestream<'a> {
         for tp in &self.tile_parts {
             let mut off = tp.body.start;
             for (&len, (comp, res, px, py)) in tp.plt.iter().zip(order.by_ref()) {
+                // An inline packet header is at least one byte (the
+                // empty-packet bit), so a zero entry is malformed even when
+                // the count and the total still match: a plan would skip its
+                // packet and fetch the next one's bytes in its place.
+                if len == 0 {
+                    return Err(err(off, "PLT lists a zero-length packet"));
+                }
                 spans.push(PacketSpan {
                     comp,
                     res,

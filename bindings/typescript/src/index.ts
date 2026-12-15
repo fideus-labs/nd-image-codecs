@@ -320,6 +320,24 @@ function checkPrecincts(
   if (precincts.length === 0) {
     throw new Error("precincts must not be empty; leave it unset for maximal precincts");
   }
+  // The length before the entries: at most 33 fit, so a longer list is refused
+  // without visiting, or copying, any of them.
+  const resolutions = xyLevels + 1;
+  if (precincts.length > resolutions) {
+    if (lowered !== undefined) {
+      throw new Error(
+        `precincts has ${precincts.length} entries, but the builder lowers xy_levels from ` +
+          `${lowered.requested} to ${xyLevels} for the ${lowered.height} x ${lowered.width} ` +
+          `(y, x) chunk plane, and a list for xy_levels = ${xyLevels} has at most ` +
+          `${resolutions}; shorten it, or give a single entry to use one size at every resolution`,
+      );
+    }
+    throw new Error(
+      `precincts has ${precincts.length} entries, but xy_levels = ${xyLevels} gives ` +
+        `${resolutions} resolution${resolutions === 1 ? "" : "s"}; give at most one ` +
+        "[width, height] per resolution, coarsest first",
+    );
+  }
   const pairs = precincts.map((entry: unknown, i): [number, number] => {
     if (
       !Array.isArray(entry) ||
@@ -333,22 +351,6 @@ function checkPrecincts(
     return [entry[0], entry[1]];
   });
 
-  const resolutions = xyLevels + 1;
-  if (pairs.length > resolutions) {
-    if (lowered !== undefined) {
-      throw new Error(
-        `precincts has ${pairs.length} entries, but the builder lowers xy_levels from ` +
-          `${lowered.requested} to ${xyLevels} for the ${lowered.height} x ${lowered.width} ` +
-          `(y, x) chunk plane, and a list for xy_levels = ${xyLevels} has at most ` +
-          `${resolutions}; shorten it, or give a single entry to use one size at every resolution`,
-      );
-    }
-    throw new Error(
-      `precincts has ${pairs.length} entries, but xy_levels = ${xyLevels} gives ` +
-        `${resolutions} resolution${resolutions === 1 ? "" : "s"}; give at most one ` +
-        "[width, height] per resolution, coarsest first",
-    );
-  }
   // A power of two has one bit set. The range test comes first, so the bitwise
   // test only ever sees a value that fits 32 bits.
   const isSide = (side: number) =>

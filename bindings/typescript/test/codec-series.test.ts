@@ -251,6 +251,33 @@ describe("codecSeries precincts option", () => {
     );
   });
 
+  it("refuses a list too long before reading its entries", () => {
+    // At most 33 entries ever fit, so the length is checked first: entries past
+    // it are neither checked nor copied, and the refusal is the length's, even
+    // when they are not pairs at all.
+    const precincts = [...repeat([64, 64], 6), ...Array.from({ length: 100_000 }, () => "not a pair")];
+    expect(() =>
+      htj2k([32, 256, 256], { precincts: precincts as unknown as [number, number][] }),
+    ).toThrow(
+      new Error(
+        "precincts has 100006 entries, but xy_levels = 5 gives 6 resolutions; give at most one " +
+          "[width, height] per resolution, coarsest first",
+      ),
+    );
+    // A lowered level count keeps its own message.
+    expect(() =>
+      htj2k([16, 64, 64], {
+        precincts: [...repeat([4, 4], 4), null] as unknown as [number, number][],
+      }),
+    ).toThrow(
+      new Error(
+        "precincts has 5 entries, but the builder lowers xy_levels from 5 to 3 for the " +
+          "64 x 64 (y, x) chunk plane, and a list for xy_levels = 3 has at most 4; shorten " +
+          "it, or give a single entry to use one size at every resolution",
+      ),
+    );
+  });
+
   it("never finds one entry too long", () => {
     // An 8 x 8 chunk plane gets no decomposition: one resolution, one entry.
     const configuration = htj2k([1, 8, 8], { precincts: [[64, 64]] });
