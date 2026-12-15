@@ -19,7 +19,9 @@
   Before it enumerates the packet order, `Codestream::packet_index` compares
   the packet count the header declares with the `PLT` entries. Before it
   allocates, `Codestream::decode_to_resolution` checks, at one byte at least
-  a packet, every packet against the body the tile-parts declare and the
+  a packet, every packet against the body the tile-parts declare (once `EOC`
+  or a complete `TNsot` set shows they are all on hand, so a prefix of the
+  first tile-parts still decodes the resolutions they hold) and the
   packets of the resolutions it decodes against the bytes on hand. It then
   allocates only those resolutions and generates the packet order as it reads
   (`geometry::packet_visits`), stopping after the last packet it needs. So a
