@@ -644,6 +644,9 @@ fn code_band(
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+    use alloc::vec;
+
     use super::*;
     use crate::reader::Codestream;
 

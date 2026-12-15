@@ -21,8 +21,9 @@
 extern crate alloc;
 
 use alloc::vec;
+use alloc::vec::Vec;
 
-use ndic_core::Result;
+use ndic_core::{Error, Result};
 
 use super::{check_geometry, level_dims};
 
@@ -582,15 +583,37 @@ pub fn forward_53(plane: &mut [i32], width: usize, height: usize, levels: u8) ->
     Ok(())
 }
 
+/// `len` zeroed coefficients, or an error where the allocator cannot supply them.
+///
+/// A decoder's plane comes from a few header bytes and is itself reserved fallibly; the
+/// half-plane scratch of its inverse transform must not abort the process (or trap a wasm32
+/// instance) where the plane fit and this does not.
+fn zeroed_scratch(len: usize) -> Result<Vec<i32>> {
+    let mut scratch = Vec::new();
+    scratch
+        .try_reserve_exact(len)
+        .map_err(|_| Error::Unsupported {
+            message: alloc::format!(
+                "the inverse 5/3 scratch of {len} coefficients does not fit in memory"
+            ),
+        })?;
+    scratch.resize(len, 0);
+    Ok(scratch)
+}
+
 /// SIMD-lane inverse 5/3, bit-identical to [`super::inverse_53`].
 ///
 /// # Errors
-/// [`ndic_core::Error::InvalidArgument`] on geometry mismatch.
+/// [`ndic_core::Error::InvalidArgument`] on geometry mismatch;
+/// [`ndic_core::Error::Unsupported`] when its scratch buffers cannot be allocated.
 pub fn inverse_53(plane: &mut [i32], width: usize, height: usize, levels: u8) -> Result<()> {
     check_geometry(plane.len(), width, height)?;
+    if levels == 0 {
+        return Ok(());
+    }
     let k = kernels();
-    let mut high = vec![0i32; (height / 2) * width];
-    let mut row0 = vec![0i32; width];
+    let mut high = zeroed_scratch((height / 2) * width)?;
+    let mut row0 = zeroed_scratch(width)?;
     for l in (0..levels).rev() {
         let (w, h) = level_dims(width, height, l);
         if w == 1 && h == 1 {
@@ -603,6 +626,8 @@ pub fn inverse_53(plane: &mut [i32], width: usize, height: usize, levels: u8) ->
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+
     use super::*;
 
     fn lcg_plane(w: usize, h: usize, seed: u64) -> alloc::vec::Vec<i32> {
@@ -653,5 +678,14 @@ mod tests {
                 assert_eq!(cross, plane, "cross inverse {w}x{h} L{levels}");
             }
         }
+    }
+
+    /// Scratch the target cannot hold is an error, not an abort, and is refused without being
+    /// allocated: `usize::MAX / 4` coefficients is more than `isize::MAX` bytes.
+    #[test]
+    fn scratch_too_large_to_allocate_is_refused() {
+        assert_eq!(zeroed_scratch(6).unwrap(), [0; 6]);
+        let message = zeroed_scratch(usize::MAX / 4).unwrap_err().to_string();
+        assert!(message.contains("does not fit in memory"), "{message}");
     }
 }

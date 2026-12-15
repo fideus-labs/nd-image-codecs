@@ -3,7 +3,8 @@
 //!
 //! Supported scope: single tile anchored at the canvas origin, HT blocks,
 //! one quality layer, reversible 5/3, maximal or explicit precincts under
-//! any of the five progression orders. Multi-component streams decode
+//! any of the five progression orders, unsigned components of up to 31
+//! bits (the samples decode to `i32`). Multi-component streams decode
 //! independently, with the reversible colour transform (RCT) inverted when
 //! `COD` signals it.
 
@@ -54,6 +55,20 @@ fn zeroed_planes(ncomps: usize, width: usize, height: usize) -> Result<Vec<Vec<i
         planes.push(plane);
     }
     Ok(planes)
+}
+
+/// Undoes the DC level shift of an unsigned `depth`-bit component (`1..=31`) and clamps each
+/// sample to `0..2^depth`.
+///
+/// A coefficient takes up to 31 magnitude bits, so raising it by half the range can pass
+/// `i32::MAX`. Saturating there gives what wider arithmetic gives after the clamp, because the
+/// clamp's top is at most `i32::MAX`, and it keeps the loop in 32-bit lanes.
+fn restore_dc_level(plane: &mut [i32], depth: u8) {
+    let half = 1i32 << (depth - 1);
+    let max = i32::MAX >> (31 - depth);
+    for v in plane {
+        *v = v.saturating_add(half).clamp(0, max);
+    }
 }
 
 /// The payload of the marker segment at `pos` whose `Lmar` is `len`, paired
@@ -394,6 +409,14 @@ impl<'a> Codestream<'a> {
                 message: "multiple quality layers".into(),
             });
         }
+        // Samples decode to `i32`. A signed sample is its coefficient, which the QCD datapath
+        // bound keeps in range; an unsigned one is raised by half its range, so past 31 bits it
+        // would not fit.
+        if self.siz.comps.iter().any(|c| !c.signed && c.depth > 31) {
+            return Err(Error::Unsupported {
+                message: "unsigned components deeper than 31 bits".into(),
+            });
+        }
         Ok(())
     }
 
@@ -708,13 +731,7 @@ impl<'a> Codestream<'a> {
         for (ci, plane) in comps_out.iter_mut().enumerate() {
             let cs = self.siz.comps[ci.min(self.siz.comps.len() - 1)];
             if !cs.signed {
-                let half = 1i32 << (cs.depth - 1);
-                // An i32 sample never exceeds a wider depth's maximum, so the bound saturates at
-                // i32::MAX and the clamp runs in 32-bit lanes, four samples per vector.
-                let max = i32::try_from((1i64 << cs.depth) - 1).unwrap_or(i32::MAX);
-                for v in plane.iter_mut() {
-                    *v = (*v + half).clamp(0, max);
-                }
+                restore_dc_level(plane, cs.depth);
             }
         }
 
@@ -728,6 +745,8 @@ impl<'a> Codestream<'a> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+
     use super::*;
 
     /// `segment` must answer exactly what the `pos + 2 + len` arithmetic it
@@ -764,5 +783,27 @@ mod tests {
         // `usize::MAX / 4` samples is more than `isize::MAX` bytes of `i32`.
         let message = zeroed_planes(1, usize::MAX / 4, 1).unwrap_err().to_string();
         assert!(message.contains("do not fit in memory"), "{message}");
+    }
+
+    /// The level un-shift clamps as wide arithmetic would, at both ends of the depths the
+    /// reader accepts, and does not overflow on the largest coefficients.
+    #[test]
+    fn the_dc_level_is_restored_without_overflow() {
+        let coeffs = [i32::MIN, -129, -128, 0, 127, 128, i32::MAX - 1, i32::MAX];
+        let mut plane = coeffs;
+        restore_dc_level(&mut plane, 8);
+        assert_eq!(plane, [0, 0, 0, 128, 255, 255, 255, 255]);
+
+        let mut plane = coeffs;
+        restore_dc_level(&mut plane, 31);
+        let h = 1 << 30;
+        assert_eq!(
+            plane,
+            [0, h - 129, h - 128, h, h + 127, h + 128, i32::MAX, i32::MAX]
+        );
+
+        let mut plane = [-2, -1, 0, 1, i32::MAX];
+        restore_dc_level(&mut plane, 1);
+        assert_eq!(plane, [0, 0, 1, 1, 1]);
     }
 }
