@@ -85,8 +85,9 @@ to gather each group's low-pass plane (see
 [byte-range access](./range-access.md)).
 
 A plane that HT coding would not shrink, such as noise, is kept as a **stored
-plane** of raw little-endian samples, and the chunk declares container
-version 2. Its thumbnails are synthesized with the forward 5/3 transform, so
+plane** of raw little-endian samples. So is a plane whose packet lengths the
+`PLT` segments of an indexed codestream cannot hold, although its codestream
+may be shorter. A chunk holding a stored plane declares container version 2. Its thumbnails are synthesized with the forward 5/3 transform, so
 they match what its codestream would have decoded.
 
 ## Reader design

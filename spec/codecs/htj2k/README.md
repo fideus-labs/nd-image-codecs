@@ -206,8 +206,8 @@ floating-point path would quantize before coding; it is not specified here.)
 ## Format and algorithm
 
 A chunk is `[header | coefficient-plane index | planes…]`. All integers
-are little-endian. A plane is a codestream, or a stored plane of raw samples
-when coding would not shrink it.
+are little-endian. A plane is a codestream, or a
+[stored plane](#stored-planes) of raw samples.
 
 ### Header
 
@@ -269,11 +269,15 @@ packet the bytes contain, which — in `RPCL` — is a complete lower resolution
 
 ### Stored planes
 
-An encoder MAY store a plane whose codestream would be at least as long as the
-stored plane, the way deflate falls back to a stored block. Noise and other
-incompressible planes then cost 4 bytes over their raw size, and decode as a
-copy. A chunk holding any stored plane MUST declare version 2. A version-1
-chunk holds only codestreams.
+An encoder MAY store any plane rather than code it, the way deflate falls back
+to a stored block. The reference codec stores a plane when its codestream would
+be at least as long as the stored plane, so noise and other incompressible
+planes cost 4 bytes over their raw size and decode as a copy. With `index` set,
+it also stores a plane whose packet lengths the `PLT` segments of one
+tile-part cannot hold, although its codestream may be shorter; see
+[Precincts](#precincts). A reader needs no reason: the magic below tells a
+stored plane from a codestream. A chunk holding any stored plane MUST declare
+version 2. A version-1 chunk holds only codestreams.
 
 ```text
 offset  size    field
