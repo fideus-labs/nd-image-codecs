@@ -13,9 +13,19 @@
 //! Mirrors `OpenJPH`'s per-ISA `ojph_transform_*` translation units; lane
 //! selection happens once per transform call, never in inner loops.
 //!
+//! [`forward_53`] and [`inverse_53`] transform a plane anchored at the canvas
+//! origin. [`inverse_53_at`] is the inverse for a plane anywhere on the
+//! reference grid, bit-identical to [`super::inverse_53_at`]; the decoder
+//! calls it. A level that starts on an odd coordinate in either axis starts
+//! with a high-pass sample there. That is decided **outside the kernels**: a
+//! row kernel computes `dst op= f(a, b)` on three rows and does not know
+//! which rows it is given, so parity only changes which rows and which band
+//! each call receives. There is no forward lane at an origin, because the
+//! writer only encodes planes at the origin.
+//!
 //! `unsafe` lives only in the two `core::arch` lanes below, each of which
 //! carries its own narrowly scoped `allow(unsafe_code)`. Everything else in
-//! this file — the row splitter, the vertical passes, the de/interleave, both
+//! this file — the row splitter, the vertical passes, the de/interleave, the
 //! public entry points — is covered by the workspace `deny`.
 
 extern crate alloc;
@@ -24,7 +34,7 @@ use alloc::vec;
 
 use ndic_core::Result;
 
-use super::{check_geometry, level_dims};
+use super::{check_geometry, level_dims, level_span, undo_predict, undo_update};
 
 /// A row-lifting kernel: combines two neighbor rows into a destination row.
 type RowKernel = fn(dst: &mut [i32], a: &[i32], b: &[i32]);
@@ -36,9 +46,9 @@ struct Kernels {
     predict_sub: RowKernel,
     /// `dst += (a + b + 2) >> 2` — forward update.
     update_add: RowKernel,
-    /// `dst -= (a + b + 2) >> 2` — inverse update.
+    /// `dst -= (a + b + 2) >> 2` — inverse update, wrapping: see [`super::undo_update`].
     update_sub: RowKernel,
-    /// `dst += (a + b) >> 1` — inverse predict.
+    /// `dst += (a + b) >> 1` — inverse predict, wrapping.
     predict_add: RowKernel,
 }
 
@@ -57,12 +67,12 @@ mod portable {
     }
     pub fn update_sub(dst: &mut [i32], a: &[i32], b: &[i32]) {
         for ((d, &x), &y) in dst.iter_mut().zip(a).zip(b) {
-            *d -= (x + y + 2) >> 2;
+            *d = crate::dwt::undo_update(*d, x, y);
         }
     }
     pub fn predict_add(dst: &mut [i32], a: &[i32], b: &[i32]) {
         for ((d, &x), &y) in dst.iter_mut().zip(a).zip(b) {
-            *d += (x + y) >> 1;
+            *d = crate::dwt::undo_predict(*d, x, y);
         }
     }
     pub const KERNELS: super::Kernels = super::Kernels {
@@ -154,7 +164,7 @@ mod neon {
                         vshrq_n_s32::<2>(vaddq_s32(vaddq_s32(x, y), vdupq_n_s32(2))),
                     )
                 },
-                |d, x, y| d - ((x + y + 2) >> 2),
+                crate::dwt::undo_update,
             );
         }
     }
@@ -166,7 +176,7 @@ mod neon {
                 a,
                 b,
                 |d, x, y| vaddq_s32(d, vshrq_n_s32::<1>(vaddq_s32(x, y))),
-                |d, x, y| d + ((x + y) >> 1),
+                crate::dwt::undo_predict,
             );
         }
     }
@@ -252,12 +262,12 @@ mod avx2 {
                 _mm256_set1_epi32(2)
             ))
         ),
-        |d, x, y| d - ((x + y + 2) >> 2)
+        crate::dwt::undo_update
     );
     kernel!(
         predict_add,
         |d, x, y| _mm256_add_epi32(d, _mm256_srai_epi32::<1>(_mm256_add_epi32(x, y))),
-        |d, x, y| d + ((x + y) >> 1)
+        crate::dwt::undo_predict
     );
     pub const KERNELS: super::Kernels = super::Kernels {
         predict_sub,
@@ -380,19 +390,15 @@ fn synthesize_row(kern: &Kernels, src: &mut [i32], dst: &mut [i32]) {
     let nh = n / 2;
     let (low, high) = src[..n].split_at_mut(nl);
     // Undo update, mirroring as in `analyze_row`.
-    low[0] -= (high[0] + high[0] + 2) >> 2;
-    lift_band(&mut low[1..nh], high, kern.update_sub, |d, a, b| {
-        d - ((a + b + 2) >> 2)
-    });
+    low[0] = undo_update(low[0], high[0], high[0]);
+    lift_band(&mut low[1..nh], high, kern.update_sub, undo_update);
     if nl > nh {
-        low[nh] -= (high[nh - 1] + high[nh - 1] + 2) >> 2;
+        low[nh] = undo_update(low[nh], high[nh - 1], high[nh - 1]);
     }
     // Undo predict.
-    lift_band(&mut high[..nl - 1], low, kern.predict_add, |d, a, b| {
-        d + ((a + b) >> 1)
-    });
+    lift_band(&mut high[..nl - 1], low, kern.predict_add, undo_predict);
     if nh == nl {
-        high[nh - 1] += (low[nh - 1] + low[nh - 1]) >> 1;
+        high[nh - 1] = undo_predict(high[nh - 1], low[nh - 1], low[nh - 1]);
     }
     let (pairs, odd) = dst.as_chunks_mut::<2>();
     for ((pair, &l), &h) in pairs.iter_mut().zip(low.iter()).zip(high.iter()) {
@@ -400,6 +406,41 @@ fn synthesize_row(kern: &Kernels, src: &mut [i32], dst: &mut [i32]) {
     }
     if let [last] = odd {
         *last = low[nh];
+    }
+}
+
+/// [`synthesize_row`] for a row whose first sample is at an odd coordinate, bit-identical to
+/// [`super::syn_53_odd`]. The high band then holds the first sample and `ceil(n / 2)` of them,
+/// so the two bands exchange their roles at the ends: every low sample has a detail on its left
+/// and only an even-length row's last one lacks its right detail, while the first high sample
+/// mirrors `low[0]`.
+fn synthesize_row_odd(kern: &Kernels, src: &mut [i32], dst: &mut [i32]) {
+    let n = dst.len();
+    if n == 1 {
+        // A single sample at an odd coordinate is a high-pass sample and is halved.
+        dst[0] = src[0] >> 1;
+        return;
+    }
+    let nl = n / 2;
+    let nh = n.div_ceil(2);
+    let (low, high) = src[..n].split_at_mut(nl);
+    // Undo update.
+    lift_band(&mut low[..nh - 1], high, kern.update_sub, undo_update);
+    if nh == nl {
+        low[nl - 1] = undo_update(low[nl - 1], high[nh - 1], high[nh - 1]);
+    }
+    // Undo predict.
+    high[0] = undo_predict(high[0], low[0], low[0]);
+    lift_band(&mut high[1..nl], low, kern.predict_add, undo_predict);
+    if nh > nl {
+        high[nl] = undo_predict(high[nl], low[nl - 1], low[nl - 1]);
+    }
+    let (pairs, odd) = dst.as_chunks_mut::<2>();
+    for ((pair, &h), &l) in pairs.iter_mut().zip(high.iter()).zip(low.iter()) {
+        *pair = [h, l];
+    }
+    if let [last] = odd {
+        *last = high[nl];
     }
 }
 
@@ -527,6 +568,95 @@ fn inverse_level(
     }
 }
 
+/// [`inverse_level`] for a region whose first column (`x_odd`) or first row (`y_odd`) is at an
+/// odd coordinate. With neither it computes what [`inverse_level`] computes.
+///
+/// The Mallat layout is unchanged, low rows first, but with `y_odd` there are `h / 2` of them
+/// and the output starts with a detail row: low row `j` is output row `2j + 1` and high row `i`
+/// is output row `2i`. The pass is the same one, from the bottom up. Low row `j` goes through
+/// the horizontal synthesis into its output row, the update is undone from the details around
+/// it, and the detail row below it is then predicted back from the two finished rows around
+/// *it*. An output row is never a low row still to be read, since `2j + 1 > j`. The top detail
+/// row has no row above and comes last, mirroring the row below.
+fn inverse_level_at(
+    plane: &mut [i32],
+    width: usize,
+    (w, h): (usize, usize),
+    (x_odd, y_odd): (bool, bool),
+    kern: &Kernels,
+    high: &mut [i32],
+    row0: &mut [i32],
+) {
+    let row = |r: usize| r * width;
+    // Horizontal synthesis of `src`, split as [low | high] and lifted in place, into `dst`.
+    let synthesize = |src: &mut [i32], dst: &mut [i32]| {
+        if x_odd {
+            synthesize_row_odd(kern, src, dst);
+        } else {
+            synthesize_row(kern, src, dst);
+        }
+    };
+    if h == 1 {
+        synthesize(&mut plane[..w], &mut row0[..w]);
+        plane[..w].copy_from_slice(&row0[..w]);
+        if y_odd {
+            // A single row at an odd coordinate is a detail row and is halved, after the
+            // horizontal synthesis as everywhere else.
+            for v in &mut plane[..w] {
+                *v >>= 1;
+            }
+        }
+        return;
+    }
+    let p = usize::from(y_odd);
+    let nl = (h + 1 - p) / 2;
+    let nh = h - nl;
+    for i in 0..nh {
+        synthesize(
+            &mut plane[row(nl + i)..row(nl + i) + w],
+            &mut high[i * w..(i + 1) * w],
+        );
+    }
+    for j in (0..nl).rev() {
+        // Low row j is output row r.
+        let r = 2 * j + p;
+        if r == j {
+            synthesize(&mut plane[..w], &mut row0[..w]);
+            plane[..w].copy_from_slice(&row0[..w]);
+        } else {
+            let (head, tail) = plane.split_at_mut(row(r));
+            synthesize(&mut head[row(j)..row(j) + w], &mut tail[..w]);
+        }
+        // Undo update: s(r) -= (d(r-1 | mirror) + d(r+1 | mirror) + 2) >> 2. The detail rows
+        // wait in `high`: the one above is row j + p - 1 of it, the one below row j + p.
+        let below = j + p;
+        let (da, db) = match (below.checked_sub(1), below < nh) {
+            (Some(above), true) => (above, below),
+            (Some(above), false) => (above, above),
+            (None, _) => (below, below),
+        };
+        (kern.update_sub)(
+            &mut plane[row(r)..row(r) + w],
+            &high[da * w..(da + 1) * w],
+            &high[db * w..(db + 1) * w],
+        );
+        // Undo predict on the detail row below: d(r+1) += (row(r) + row(r+2 | mirror)) >> 1,
+        // now that both are final.
+        if below < nh {
+            let down = if r + 2 < h { r + 2 } else { r };
+            plane[row(r + 1)..row(r + 1) + w].copy_from_slice(&high[below * w..(below + 1) * w]);
+            let (above, dst, under) = split_three(plane, row(r), row(r + 1), row(down), w, width);
+            (kern.predict_add)(dst, above, under);
+        }
+    }
+    if y_odd {
+        // The top detail row: d(0) += (row(1) + row(1)) >> 1.
+        plane[..w].copy_from_slice(&high[..w]);
+        let (above, dst, under) = split_three(plane, row(1), 0, row(1), w, width);
+        (kern.predict_add)(dst, above, under);
+    }
+}
+
 /// Borrows three `w`-long rows at distinct offsets: `(a, dst, b)`.
 /// `a` and `b` may alias each other (mirror rows) but never `dst`.
 fn split_three(
@@ -601,6 +731,51 @@ pub fn inverse_53(plane: &mut [i32], width: usize, height: usize, levels: u8) ->
     Ok(())
 }
 
+/// SIMD-lane inverse 5/3 for a plane whose first sample is at `origin = (x0, y0)` on the
+/// reference grid, bit-identical to [`super::inverse_53_at`].
+///
+/// At origin (0, 0) this is [`inverse_53`]. Otherwise every level whose region starts on even
+/// coordinates in both axes runs the same level pass as [`inverse_53`], and only the others
+/// take the pass that handles an odd start. A level whose region is empty is skipped.
+///
+/// # Errors
+/// [`ndic_core::Error::InvalidArgument`] on geometry mismatch, or when the origin plus the size
+/// overflows.
+pub fn inverse_53_at(
+    plane: &mut [i32],
+    origin: (usize, usize),
+    width: usize,
+    height: usize,
+    levels: u8,
+) -> Result<()> {
+    if origin == (0, 0) {
+        return inverse_53(plane, width, height, levels);
+    }
+    check_geometry(plane.len(), width, height)?;
+    let ((_, x1), (_, y1)) = super::spans(origin, width, height)?;
+    let k = kernels();
+    // With an odd first row a level has one more high row than low rows.
+    let mut high = vec![0i32; height.div_ceil(2) * width];
+    let mut row0 = vec![0i32; width];
+    for l in (0..levels).rev() {
+        let (x0, x1) = level_span(origin.0, x1, l);
+        let (y0, y1) = level_span(origin.1, y1, l);
+        let (w, h) = (x1 - x0, y1 - y0);
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let odd = (x0 % 2 == 1, y0 % 2 == 1);
+        if odd == (false, false) {
+            if w > 1 || h > 1 {
+                inverse_level(plane, width, (w, h), &k, &mut high, &mut row0);
+            }
+        } else {
+            inverse_level_at(plane, width, (w, h), odd, &k, &mut high, &mut row0);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,6 +826,240 @@ mod tests {
                 let mut cross = scalar.clone();
                 inverse_53(&mut cross, w, h, levels).unwrap();
                 assert_eq!(cross, plane, "cross inverse {w}x{h} L{levels}");
+            }
+        }
+    }
+
+    /// Plane sizes for the lane at an origin: degenerate lines, and rows whose bands fall on
+    /// both sides of `LONG_BAND` at one level or another.
+    const SIZES: [(usize, usize); 14] = [
+        (1, 1),
+        (1, 9),
+        (7, 1),
+        (2, 2),
+        (2, 3),
+        (3, 5),
+        (37, 21),
+        (64, 64),
+        (65, 33),
+        (129, 77),
+        (256, 100),
+        (259, 5),
+        (300, 9),
+        (517, 6),
+    ];
+
+    const ORIGINS: [(usize, usize); 9] = [
+        (0, 0),
+        (1, 0),
+        (0, 1),
+        (1, 1),
+        (5, 3),
+        (6, 10),
+        (13, 6),
+        (32, 96),
+        (32767, 65535),
+    ];
+
+    #[test]
+    fn inverse_at_an_origin_matches_scalar_bit_exactly() {
+        for (w, h) in SIZES {
+            for origin in ORIGINS {
+                for levels in 0..=5u8 {
+                    let plane = lcg_plane(w, h, (w * 31 + h + origin.0 * 7 + origin.1) as u64);
+                    // The inverse of a real transform gives back the plane.
+                    let mut coeffs = plane.clone();
+                    super::super::forward_53_at(&mut coeffs, origin, w, h, levels).unwrap();
+                    let mut lane = coeffs.clone();
+                    inverse_53_at(&mut lane, origin, w, h, levels).unwrap();
+                    assert_eq!(lane, plane, "{w}x{h} at {origin:?} L{levels}");
+                    // Arbitrary coefficients, which no forward transform produced, synthesize
+                    // to the same samples in both lanes.
+                    let mut scalar = plane.clone();
+                    super::super::inverse_53_at(&mut scalar, origin, w, h, levels).unwrap();
+                    let mut lane = plane.clone();
+                    inverse_53_at(&mut lane, origin, w, h, levels).unwrap();
+                    assert_eq!(
+                        lane,
+                        scalar,
+                        "arbitrary {w}x{h} at {origin:?} L{levels} ({})",
+                        lane_name()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_at_an_origin_rejects_bad_geometry() {
+        let mut p = alloc::vec![0i32; 8];
+        // A plane whose size disagrees with its buffer, off the origin.
+        assert!(matches!(
+            inverse_53_at(&mut p, (1, 1), 3, 3, 1),
+            Err(ndic_core::Error::InvalidArgument { .. })
+        ));
+        // An origin the plane's far edge cannot be computed from, on either axis.
+        for origin in [(usize::MAX, 0), (0, usize::MAX - 1)] {
+            assert!(
+                matches!(
+                    inverse_53_at(&mut p, origin, 4, 2, 1),
+                    Err(ndic_core::Error::InvalidArgument { ref message }) if message.contains("overflows")
+                ),
+                "{origin:?}"
+            );
+        }
+        assert_eq!(
+            p,
+            alloc::vec![0i32; 8],
+            "a rejected plane is left untouched"
+        );
+    }
+
+    #[test]
+    fn inverse_at_the_origin_is_the_anchored_inverse() {
+        for (w, h) in SIZES {
+            for levels in 0..=5u8 {
+                let plane = lcg_plane(w, h, (w * 31 + h) as u64);
+                let mut want = plane.clone();
+                inverse_53(&mut want, w, h, levels).unwrap();
+                let mut got = plane.clone();
+                inverse_53_at(&mut got, (0, 0), w, h, levels).unwrap();
+                assert_eq!(got, want, "{w}x{h} L{levels}");
+                // An origin on the coarsest grid takes the same level pass at every level.
+                let step = 1usize << levels;
+                let mut moved = plane.clone();
+                inverse_53_at(&mut moved, (3 * step, step), w, h, levels).unwrap();
+                assert_eq!(moved, want, "{w}x{h} L{levels} moved");
+            }
+        }
+    }
+
+    #[test]
+    fn level_pass_with_even_parity_is_the_anchored_level_pass() {
+        let k = kernels();
+        for (w, h) in SIZES {
+            let plane = lcg_plane(w, h, (w * 131 + h) as u64);
+            let mut high = vec![0i32; h.div_ceil(2) * w];
+            let mut row0 = vec![0i32; w];
+            let mut want = plane.clone();
+            inverse_level(&mut want, w, (w, h), &k, &mut high, &mut row0);
+            let mut got = plane.clone();
+            inverse_level_at(
+                &mut got,
+                w,
+                (w, h),
+                (false, false),
+                &k,
+                &mut high,
+                &mut row0,
+            );
+            assert_eq!(got, want, "{w}x{h}");
+        }
+    }
+
+    /// A plane of coefficients over the whole `i32` range, as a hostile codestream can declare,
+    /// with both extremes at its corners.
+    fn wild_plane(w: usize, h: usize, seed: u64) -> alloc::vec::Vec<i32> {
+        let mut state = seed | 1;
+        let mut plane: alloc::vec::Vec<i32> = (0..w * h)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                {
+                    (state >> 32) as i32
+                }
+            })
+            .collect();
+        plane[0] = i32::MAX;
+        plane[w * h - 1] = i32::MIN;
+        plane
+    }
+
+    #[test]
+    fn inverse_kernels_wrap_in_every_lane() {
+        // The vector bodies wrap. The scalar tails and the portable lane must wrap too, or a
+        // sample past the last full vector, or any sample on a target without SIMD, panics where
+        // overflow is checked.
+        let lanes = [("portable", portable::KERNELS), (lane_name(), kernels())];
+        for len in 0..=20 {
+            let a = wild_plane(len + 1, 1, len as u64);
+            let b = wild_plane(len + 1, 1, 7 * len as u64 + 3);
+            let d = wild_plane(len + 1, 1, 13 * len as u64 + 5);
+            let (a, b, d) = (&a[..len], &b[..len], &d[..len]);
+            for (name, k) in lanes {
+                let mut got = d.to_vec();
+                (k.update_sub)(&mut got, a, b);
+                let want: alloc::vec::Vec<i32> =
+                    (0..len).map(|i| undo_update(d[i], a[i], b[i])).collect();
+                assert_eq!(got, want, "{name} update_sub, {len} samples");
+                let mut got = d.to_vec();
+                (k.predict_add)(&mut got, a, b);
+                let want: alloc::vec::Vec<i32> =
+                    (0..len).map(|i| undo_predict(d[i], a[i], b[i])).collect();
+                assert_eq!(got, want, "{name} predict_add, {len} samples");
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_of_wild_coefficients_wraps_alike_in_both_lanes() {
+        // Coefficients over the whole `i32` range overflow the lifting: both lanes wrap, at the
+        // origin and at an offset of either parity, so they still agree bit for bit and neither
+        // panics where overflow is checked.
+        for (w, h) in SIZES {
+            for origin in ORIGINS {
+                for levels in 0..=5u8 {
+                    let plane = wild_plane(w, h, (w * 29 + h + origin.0 * 5 + origin.1) as u64);
+                    let mut scalar = plane.clone();
+                    super::super::inverse_53_at(&mut scalar, origin, w, h, levels).unwrap();
+                    let mut lane = plane.clone();
+                    inverse_53_at(&mut lane, origin, w, h, levels).unwrap();
+                    assert_eq!(
+                        lane,
+                        scalar,
+                        "{w}x{h} at {origin:?} L{levels} ({})",
+                        lane_name()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn level_pass_leaves_the_rest_of_a_wider_plane_alone() {
+        // A level below the first works on the top-left region of a plane with a wider stride.
+        let k = kernels();
+        let (width, height) = (41usize, 23usize);
+        for (w, h) in [(1usize, 1usize), (1, 6), (6, 1), (20, 11), (21, 12)] {
+            for odd in [(true, false), (false, true), (true, true)] {
+                let plane = lcg_plane(width, height, (w * 17 + h) as u64);
+                let mut got = plane.clone();
+                let mut high = vec![0i32; height.div_ceil(2) * width];
+                let mut row0 = vec![0i32; width];
+                inverse_level_at(&mut got, width, (w, h), odd, &k, &mut high, &mut row0);
+                for y in 0..height {
+                    for x in 0..width {
+                        if x >= w || y >= h {
+                            assert_eq!(got[y * width + x], plane[y * width + x], "({x}, {y})");
+                        }
+                    }
+                }
+                // The region itself is what the scalar lane computes on a compact copy, at an
+                // origin with this parity.
+                let mut compact: alloc::vec::Vec<i32> = (0..h)
+                    .flat_map(|y| plane[y * width..y * width + w].to_vec())
+                    .collect();
+                let origin = (usize::from(odd.0), usize::from(odd.1));
+                super::super::inverse_53_at(&mut compact, origin, w, h, 1).unwrap();
+                for y in 0..h {
+                    assert_eq!(
+                        got[y * width..y * width + w],
+                        compact[y * w..(y + 1) * w],
+                        "{w}x{h} {odd:?} row {y}"
+                    );
+                }
             }
         }
     }

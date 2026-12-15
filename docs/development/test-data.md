@@ -13,6 +13,13 @@ Hand-constructed, byte-stable, < 100 KB total:
 
 - `tiny-*.j2c` / `tiny-*.jph` — minimal HT codestreams (single block, known markers)
   used by parser unit tests; each has a `.md` sibling describing every byte region.
+- `ojph-origin-*.j2c` — four codestreams written by OpenJPH whose image does
+  not start at the origin of the reference grid: an odd origin, an even one
+  past the first precinct with small precincts and code-blocks, one across
+  2^15 under PCRL, and a one-column image with empty resolutions. Each `.md`
+  sibling gives the `ojph_compress` command and the OpenJPH commit. They are
+  the streams at a canvas origin that CI decodes, since the OpenJPH interop
+  test below does not run there.
 - Synthetic raw planes/volumes with closed-form wavelet/lifting answers (impulse,
   ramp, DC) for the 2D DWT and the `nd_lift` kinds.
 - **ZFP stream pins** (`fixtures/zfp/`) — FNV-1a checksums of `nd_zfp`
@@ -38,7 +45,12 @@ Hand-constructed, byte-stable, < 100 KB total:
   OpenJPH CLI direction lives in
   `crates/ndic-codestream/tests/openjph_interop.rs`, which needs a local
   OpenJPH build (`scripts/ht-differential.sh` produces one) and **skips when the
-  tools are absent — including in CI**, so it is a local-only check today. The C
+  tools are absent — including in CI**, so it is a local-only check today. It
+  also decodes `ojph_compress -image_offset` streams over a matrix of canvas
+  origins, sizes, levels, progression orders, code-block and precinct sizes,
+  at full resolution and against `ojph_expand -skip_res`, and single-tile
+  streams at several `-tile_offset` tile-grid origins; it prints how many
+  streams it compared and the OpenJPH commit. The C
   ZFP library is not exercised here at all; `zfp-rs` verifies itself against
   `zfp-sys` and upstream's checksums in its own CI.
 

@@ -115,6 +115,39 @@ fn region_plan_with_maximal_precincts_is_the_resolution_prefix() {
     assert_eq!(plan.total_bytes, thumb.total_bytes);
 }
 
+/// A region plan's size is the part of the rectangle inside the image, as are the
+/// precincts it selects; a rectangle that starts past the image is refused.
+#[test]
+fn region_plan_sizes_are_clipped_to_the_image() {
+    let bytes = encode(64, 48, 3);
+    let cs = Codestream::parse(&bytes).unwrap();
+    let size = |rect, level| RangeIndex::region(&cs, rect, level).unwrap().decoded_size;
+    // Four columns are left from column 60, two of them one level down.
+    assert_eq!(size((60, 0, 20, 5), 3), [5, 4]);
+    assert_eq!(size((60, 0, 20, 5), 2), [3, 2]);
+    // A rectangle over the whole image and past it is the image at every level.
+    for level in 0..=3u8 {
+        let dec = cs.decode_to_resolution(level).unwrap();
+        let want = [dec.height as u64, dec.width as u64];
+        assert_eq!(size((0, 0, 1000, 1000), level), want, "L{level}");
+        assert_eq!(size((0, 0, u32::MAX, u32::MAX), level), want, "L{level}");
+    }
+    // The last sample, and the first column and row past the image.
+    assert_eq!(size((63, 47, 9, 9), 3), [1, 1]);
+    for rect in [
+        (64, 0, 5, 5),
+        (0, 48, 5, 5),
+        (100, 100, 5, 5),
+        (u32::MAX, 0, 1, 1),
+    ] {
+        let err = RangeIndex::region(&cs, rect, 3).unwrap_err();
+        assert!(
+            matches!(&err, ndic_core::Error::InvalidArgument { message } if message.contains("outside")),
+            "{rect:?}: {err:?}"
+        );
+    }
+}
+
 /// Depth-flexible encoding round-trips signed coefficient-plane data whose
 /// dynamic range fits a narrow declaration (the post-`nd_lift` shape).
 #[test]

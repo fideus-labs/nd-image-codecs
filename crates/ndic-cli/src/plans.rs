@@ -58,7 +58,8 @@ pub struct IndexArgs {
     /// Plane index for `--target plane`.
     #[arg(long)]
     pub z: Option<usize>,
-    /// Full-resolution `x,y,w,h` rectangle for `--target region`.
+    /// Full-resolution `x,y,w,h` rectangle for `--target region`, relative
+    /// to the image's first sample.
     #[arg(long)]
     pub rect: Option<String>,
     /// Resolution ceiling for `--target region`.

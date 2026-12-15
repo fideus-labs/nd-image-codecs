@@ -1,10 +1,22 @@
 //! Codestream reader: a pull parser over an in-memory codestream with a
 //! `TLM`/`PLT`-driven packet index and partial (by-resolution) decode.
 //!
-//! Supported scope: single tile anchored at the canvas origin, HT blocks,
-//! one quality layer, maximal precincts, reversible 5/3. Multi-component
-//! streams decode independently, with the reversible colour transform
-//! (RCT) inverted when `COD` signals it.
+//! Supported scope: a single tile, HT blocks, one quality layer, reversible
+//! 5/3, no component subsampling. The image may start anywhere on the
+//! reference grid (`XOsiz`, `YOsiz` of any parity), and the tile grid may
+//! start anywhere `SIZ` allows (`XTOsiz <= XOsiz`, `YTOsiz <= YOsiz`): with
+//! one tile the image area `[XOsiz, Xsiz) x [YOsiz, Ysiz)` is the tile, so
+//! the tile-grid origin and the tile size enter no formula. Several tiles
+//! are [`Error::Unsupported`]. Precincts may be explicit under LRCP, RLCP and
+//! RPCL. Multi-component streams decode independently, with the reversible
+//! colour transform (RCT) inverted when `COD` signals it.
+//!
+//! The geometry is that of [`crate::geometry`], on the reference grid, and
+//! the inverse transform is `ndic_htj2k::dwt::simd::inverse_53_at`. A
+//! decoded image is `Xsiz - XOsiz` by `Ysiz - YOsiz` samples; at a reduced
+//! resolution `r` it is `ceil(Xsiz / 2^k) - ceil(XOsiz / 2^k)` wide with
+//! `k = levels - r`, which can be one less than halving the width `k` times
+//! and can be zero.
 
 extern crate alloc;
 
@@ -15,7 +27,8 @@ use ndic_core::{Error, Result};
 use ndic_htj2k::{BlockPasses, dwt};
 
 use crate::geometry::{
-    bands_of_resolution, effective_cb, packet_sequence, precinct_block_range, precinct_grid,
+    Canvas, PrecinctGrid, bands_of_resolution, effective_cb, packet_sequence, precinct_block_range,
+    precinct_grid,
 };
 use crate::markers::{self, Cap, Cod, Siz, Sot, parse_com, parse_plt, parse_tlm};
 use crate::packet::{ParseBand, parse_packet_header};
@@ -90,7 +103,9 @@ pub struct PacketSpan {
     pub comp: usize,
     /// Resolution of the packet.
     pub res: u8,
-    /// Precinct grid position `(px, py)` within the resolution.
+    /// Precinct grid position `(px, py)` within the resolution, from 0: its
+    /// place in [`Codestream::precinct_grid`], not its absolute index in the
+    /// resolution's partition.
     pub precinct: (usize, usize),
     /// Byte offset within the codestream.
     pub offset: usize,
@@ -101,7 +116,9 @@ pub struct PacketSpan {
 /// A fully or partially decoded image.
 #[derive(Debug, Clone)]
 pub struct Decoded {
-    /// Decoded width (of the requested resolution).
+    /// Decoded width (of the requested resolution). Zero when the image has
+    /// no sample at that resolution, which only an image that does not start
+    /// at the origin can have.
     pub width: usize,
     /// Decoded height.
     pub height: usize,
@@ -318,16 +335,30 @@ impl<'a> Codestream<'a> {
         self.total_len
     }
 
+    /// The image area on the reference grid, `[XOsiz, Xsiz) x [YOsiz, Ysiz)`.
+    ///
+    /// With one tile and no subsampling this is also the tile and every
+    /// tile-component, so it is all the geometry needs. The tile-grid fields
+    /// of `SIZ` are deliberately not read here.
+    #[must_use]
+    pub fn canvas(&self) -> Canvas {
+        Canvas {
+            x0: self.siz.xosiz as usize,
+            y0: self.siz.yosiz as usize,
+            x1: self.siz.xsiz as usize,
+            y1: self.siz.ysiz as usize,
+        }
+    }
+
     /// Validates that the stream is within the supported decoding scope.
     fn check_supported(&self) -> Result<()> {
-        if self.siz.tile_grid() != (1, 1)
-            || self.siz.xosiz != 0
-            || self.siz.yosiz != 0
-            || self.siz.xtosiz != 0
-            || self.siz.ytosiz != 0
-        {
+        // One tile, wherever the image and the tile grid start. `Siz::parse` has already
+        // refused a tile-grid origin past the image origin, so a single tile is the image
+        // area; `tile_grid` subtracts and cannot wrap.
+        let (tiles_x, tiles_y) = self.siz.tile_grid();
+        if (tiles_x, tiles_y) != (1, 1) {
             return Err(Error::Unsupported {
-                message: "multi-tile or offset-canvas codestreams".into(),
+                message: alloc::format!("multi-tile codestreams ({tiles_x}x{tiles_y} tiles)"),
             });
         }
         if self.siz.comps.iter().any(|c| c.xr != 1 || c.yr != 1) {
@@ -358,17 +389,13 @@ impl<'a> Codestream<'a> {
         Ok(())
     }
 
-    /// Precinct grid of resolution `r`: `(npx, npy)`.
-    fn precinct_grid(&self, r: u8) -> (usize, usize) {
+    /// Precinct grid of resolution `r`. A [`PacketSpan::precinct`] `(px, py)`
+    /// is a position in this grid: precinct `(px0 + px, py0 + py)` of the
+    /// resolution's partition.
+    #[must_use]
+    pub fn precinct_grid(&self, r: u8) -> PrecinctGrid {
         let (ppx, ppy) = self.cod.precinct_exp(r);
-        precinct_grid(
-            self.siz.xsiz as usize,
-            self.siz.ysiz as usize,
-            self.cod.decomps,
-            r,
-            ppx,
-            ppy,
-        )
+        precinct_grid(self.canvas(), self.cod.decomps, r, ppx, ppy)
     }
 
     /// The packet visit order: `(comp, res, px, py)` per the progression
@@ -378,7 +405,7 @@ impl<'a> Codestream<'a> {
             self.cod.progression,
             self.siz.comps.len(),
             self.cod.decomps,
-            |r| self.precinct_grid(r),
+            self.canvas(),
             |r| self.cod.precinct_exp(r),
         )
     }
@@ -391,7 +418,13 @@ impl<'a> Codestream<'a> {
     /// [`Error::Codestream`] when the index is inconsistent.
     pub fn packet_index(&self) -> Result<Vec<PacketSpan>> {
         self.check_supported()?;
-        if self.tile_parts.iter().any(|tp| tp.plt.is_empty()) {
+        // A tile-part with no packet needs no entry: an encoder that writes a tile-part per
+        // resolution writes an empty one for a resolution with no sample.
+        if self
+            .tile_parts
+            .iter()
+            .any(|tp| tp.plt.is_empty() && !tp.body.is_empty())
+        {
             return Err(Error::Unsupported {
                 message: "codestream has no PLT index".into(),
             });
@@ -407,6 +440,33 @@ impl<'a> Codestream<'a> {
                     return Err(err(off, "TLM offsets disagree with SOT positions"));
                 }
                 off += len as usize;
+            }
+        }
+
+        // Count the packets the geometry implies before building their order: a hostile `SIZ`
+        // with small precincts implies more than memory holds, and `PLT` says how many there
+        // are. Overflow is "more than `PLT` lists".
+        let listed: usize = self.tile_parts.iter().map(|tp| tp.plt.len()).sum();
+        let expected = (0..=self.cod.decomps).try_fold(0usize, |n, r| {
+            let grid = self.precinct_grid(r);
+            grid.nx
+                .checked_mul(grid.ny)?
+                .checked_mul(self.siz.comps.len())?
+                .checked_add(n)
+        });
+        match expected {
+            Some(expected) if listed > expected => {
+                return Err(err(
+                    self.first_tile_offset,
+                    "PLT lists more packets than expected",
+                ));
+            }
+            Some(expected) if listed == expected => {}
+            _ => {
+                return Err(err(
+                    self.data.len(),
+                    "PLT covers fewer packets than expected",
+                ));
             }
         }
 
@@ -452,6 +512,12 @@ impl<'a> Codestream<'a> {
 
     /// Decodes resolutions `0..=max_res`, returning the reduced image.
     ///
+    /// The result is the image area at that resolution,
+    /// `[ceil(XOsiz / 2^k), ceil(Xsiz / 2^k))` by the same in y with
+    /// `k = levels - max_res`. For an image that does not start at the origin
+    /// it can hold no sample: the result then has a zero width or height and
+    /// empty planes.
+    ///
     /// # Errors
     /// [`Error::Codestream`] on malformed packets or block data.
     #[allow(clippy::too_many_lines, clippy::similar_names)]
@@ -459,9 +525,21 @@ impl<'a> Codestream<'a> {
         self.check_supported()?;
         let max_res = max_res.min(self.cod.decomps);
         let levels = self.cod.decomps;
-        let width = self.siz.xsiz as usize;
-        let height = self.siz.ysiz as usize;
+        let canvas = self.canvas();
+        let width = canvas.width();
+        let height = canvas.height();
         let ncomps = self.siz.comps.len();
+        // The region to return, on the grid of resolution `max_res`. When it is empty so is
+        // every lower resolution, and there is no packet to read and nothing to transform.
+        let out_region = canvas.resolution(levels, max_res);
+        let (out_w, out_h) = (out_region.width(), out_region.height());
+        if out_region.is_empty() {
+            return Ok(Decoded {
+                width: out_w,
+                height: out_h,
+                comps: alloc::vec![Vec::new(); ncomps],
+            });
+        }
 
         // Concatenated packet bodies across tile-parts, clamped to the bytes
         // on hand (a parsed prefix declares more body than it carries). A
@@ -506,9 +584,13 @@ impl<'a> Codestream<'a> {
             if cursor > body.len() {
                 return Err(err(cursor, "packet body truncated"));
             }
-            let bands = bands_of_resolution(width, height, levels, res);
+            let bands = bands_of_resolution(canvas, levels, res);
             let (ppx, ppy) = self.cod.precinct_exp(res);
             let (ecbw, ecbh) = effective_cb(cbw_n, cbh_n, ppx, ppy, res);
+            // The packet's precinct by its absolute index in the resolution's partition,
+            // which is anchored at coordinate 0 and not at the resolution's first sample.
+            let grid = precinct_grid(canvas, levels, res, ppx, ppy);
+            let (px, py) = (grid.px0 + ppx_i, grid.py0 + ppy_i);
             // Per band: the precinct's aligned code-block sub-grid
             // (origin bx0/by0 and extent nx/ny in the band's global grid).
             // Cod::parse rejects zero exponents above resolution 0, so
@@ -518,12 +600,11 @@ impl<'a> Codestream<'a> {
                 .iter()
                 .map(|b| {
                     precinct_block_range(
-                        b.w,
-                        b.h,
+                        b,
                         ppx.saturating_sub(shift),
                         ppy.saturating_sub(shift),
-                        ppx_i,
-                        ppy_i,
+                        px,
+                        py,
                         ecbw,
                         ecbh,
                     )
@@ -589,8 +670,10 @@ impl<'a> Codestream<'a> {
             cursor = p;
         }
 
-        // Inverse wavelet over the decoded region.
-        let (out_w, out_h) = dwt::level_dims(width, height, levels - max_res);
+        // Inverse wavelet over the decoded region: the top left of the Mallat plane, whose
+        // first sample is at the resolution's own origin. That origin decides which samples
+        // of each level are low-pass.
+        let out_origin = (out_region.x0, out_region.y0);
         let mut comps_out = Vec::with_capacity(ncomps);
         for plane in &mut planes {
             // At full width the region is the plane's leading rows, so it is taken in place
@@ -607,11 +690,14 @@ impl<'a> Codestream<'a> {
                 }
                 region
             };
-            dwt::simd::inverse_53(&mut region, out_w, out_h, max_res)?;
+            dwt::simd::inverse_53_at(&mut region, out_origin, out_w, out_h, max_res)?;
             comps_out.push(region);
         }
 
-        // Inverse RCT, then the DC level un-shift with clamping.
+        // Inverse RCT, then the DC level un-shift with clamping. Both wrap, as the inverse
+        // lifting does: a hostile stream can declare 31 magnitude bits, or a depth past 31 bits,
+        // which no valid one reaches, and a build with overflow checks must not panic on it. A
+        // build without them already wrapped, so the samples do not change.
         if self.cod.mct == 1 && ncomps >= 3 {
             let (y_plane, rest) = comps_out.split_at_mut(1);
             let (cb_plane, cr_plane) = rest.split_at_mut(1);
@@ -620,9 +706,9 @@ impl<'a> Codestream<'a> {
                 .zip(cb_plane[0].iter_mut())
                 .zip(cr_plane[0].iter_mut())
             {
-                let g = *y - ((*cb + *cr) >> 2);
-                let r = *cr + g;
-                let bl = *cb + g;
+                let g = y.wrapping_sub(cb.wrapping_add(*cr) >> 2);
+                let r = cr.wrapping_add(g);
+                let bl = cb.wrapping_add(g);
                 *y = r;
                 *cb = g;
                 *cr = bl;
@@ -631,12 +717,12 @@ impl<'a> Codestream<'a> {
         for (ci, plane) in comps_out.iter_mut().enumerate() {
             let cs = self.siz.comps[ci.min(self.siz.comps.len() - 1)];
             if !cs.signed {
-                let half = 1i32 << (cs.depth - 1);
+                let half = 1i32.wrapping_shl(u32::from(cs.depth) - 1);
                 // An i32 sample never exceeds a wider depth's maximum, so the bound saturates at
                 // i32::MAX and the clamp runs in 32-bit lanes, four samples per vector.
                 let max = i32::try_from((1i64 << cs.depth) - 1).unwrap_or(i32::MAX);
                 for v in plane.iter_mut() {
-                    *v = (*v + half).clamp(0, max);
+                    *v = v.wrapping_add(half).clamp(0, max);
                 }
             }
         }

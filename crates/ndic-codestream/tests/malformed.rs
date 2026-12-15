@@ -49,6 +49,59 @@ fn truncations_never_panic() {
     }
 }
 
+/// The offset of the first `marker` segment in `stream`.
+fn segment(stream: &[u8], marker: u8) -> usize {
+    stream.windows(2).position(|w| w == [0xFF, marker]).unwrap()
+}
+
+#[test]
+fn hostile_magnitudes_through_the_colour_transform_never_panic() {
+    // Three components at 0 levels, so the decoded blocks go straight to the inverse RCT and
+    // the DC level shift. The writer does not use the RCT, so `COD` is patched to signal it,
+    // and `QCD` to 3 guard bits and an exponent of 29: 31 magnitude bits, which no valid 8-bit
+    // stream declares. A large byte in the packet bodies then decodes to magnitudes near 2^31.
+    let samples: Vec<i32> = (0..9 * 7 * 3).map(|i| (i * 5) % 256).collect();
+    let planes: Vec<_> = samples
+        .chunks(9 * 7)
+        .map(|c| CoeffPlane::new(c, 9, 7).unwrap())
+        .collect();
+    let params = EncodeParams {
+        xy_levels: 0,
+        ..EncodeParams::default()
+    };
+    let mut stream = encode_image(&planes, SampleType::U8, &params).expect("encode");
+    // `Scod`, the progression order and the layer count come before the MCT byte.
+    let cod = segment(&stream, 0x52);
+    assert_eq!(stream[cod + 8], 0, "no RCT");
+    stream[cod + 8] = 1;
+    // One subband, so `Sqcd` and one exponent byte.
+    let qcd = segment(&stream, 0x5C);
+    assert_eq!(stream[qcd + 2..qcd + 4], [0, 4]);
+    stream[qcd + 4..qcd + 6].copy_from_slice(&[0x60, 29 << 3]);
+    for pos in segment(&stream, 0x93) + 2..stream.len() - 2 {
+        for val in [0x7F, 0xFF] {
+            let mut m = stream.clone();
+            m[pos] = val;
+            try_decode(&m);
+        }
+    }
+}
+
+#[test]
+fn depths_past_31_bits_never_panic() {
+    // `SIZ` allows up to 38 bits per sample, which no `i32` holds, and the DC level shift of
+    // an unsigned component is half its range. Ssiz follows SOC, the SIZ marker, Lsiz, Rsiz,
+    // the eight 32-bit fields and Csiz.
+    let stream = small_stream();
+    for depth in 32u8..=38 {
+        let mut m = stream.clone();
+        m[2 + 2 + 2 + 2 + 32 + 2] = depth - 1;
+        let cs = Codestream::parse(&m).expect("a valid depth");
+        assert_eq!(cs.siz.comps[0].depth, depth);
+        let _ = cs.decode();
+    }
+}
+
 #[test]
 fn hostile_header_values_are_rejected() {
     let stream = small_stream();

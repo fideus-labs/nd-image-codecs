@@ -3,7 +3,8 @@
 //! Core HTJ2K lanes: the 5/3 DWT (scalar vs SIMD, selected by
 //! [`BenchConfig::simd`]) and the full HTJ2K plane codec (encode + decode
 //! with ratio tracking). The plane codec always runs its shipped
-//! (SIMD-lane) DWT — the `dwt53` entry is the lane comparison.
+//! (SIMD-lane) DWT — the `dwt53` entries are the lane comparison: the
+//! analysis, and the synthesis at the origin and at an odd canvas origin.
 
 use std::time::Instant;
 
@@ -76,6 +77,42 @@ fn dwt53_fwd(config: &BenchConfig) -> BenchOutput {
         }
     });
     raw_ns.into()
+}
+
+/// The 5/3 synthesis of a 2048x2048 plane whose first sample is at `origin` on the reference
+/// grid, which is the transform a decode ends with. The coefficients come from the scalar
+/// analysis at the same origin, outside the timed region.
+fn dwt53_inv_at(config: &BenchConfig, origin: (usize, usize)) -> BenchOutput {
+    let (w, h) = (2048usize, 2048usize);
+    let mut coeffs = synthetic_plane(w, h);
+    ndic_htj2k::dwt::forward_53_at(&mut coeffs, origin, w, h, 5).expect("dwt");
+    let mut buf = coeffs.clone();
+    let raw_ns = time_samples(12, || {
+        buf.copy_from_slice(&coeffs);
+        match (config.simd, origin) {
+            (true, _) => ndic_htj2k::dwt::simd::inverse_53_at(&mut buf, origin, w, h, 5),
+            // The SIMD lane's `inverse_53_at` returns into its `inverse_53` at the origin; the
+            // scalar one is a separate reference and does not, so the base's function is
+            // called by name.
+            (false, (0, 0)) => ndic_htj2k::dwt::inverse_53(&mut buf, w, h, 5),
+            (false, _) => ndic_htj2k::dwt::inverse_53_at(&mut buf, origin, w, h, 5),
+        }
+        .expect("dwt");
+    });
+    raw_ns.into()
+}
+
+/// The synthesis of an image anchored at the origin: `inverse_53` in both lanes, the path
+/// every decode took before a canvas origin was supported, so the row that shows whether
+/// supporting one cost it anything.
+fn dwt53_inv(config: &BenchConfig) -> BenchOutput {
+    dwt53_inv_at(config, (0, 0))
+}
+
+/// The synthesis at (1, 1). A coordinate of 1 stays 1 under every halving, so each of the
+/// five levels starts on a high-pass sample in both axes: the odd path at every level.
+fn dwt53_inv_origin(config: &BenchConfig) -> BenchOutput {
+    dwt53_inv_at(config, (1, 1))
 }
 
 /// The irreversible 9/7 analysis lane.
@@ -232,6 +269,8 @@ fn ht_decode_narrow(config: &BenchConfig) -> BenchOutput {
 
 inventory::submit! { BenchEntry::new("transform", "dwt53_fwd_2048", dwt53_fwd) }
 inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_2048", dwt97_fwd) }
+inventory::submit! { BenchEntry::new("transform", "dwt53_inv_2048", dwt53_inv) }
+inventory::submit! { BenchEntry::new("transform", "dwt53_inv_2048_origin", dwt53_inv_origin) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_encode_1024", ht_encode) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_decode_1024", ht_decode) }
 inventory::submit! { BenchEntry::new("htj2k", "labels_encode_1024", ht_encode_labels) }

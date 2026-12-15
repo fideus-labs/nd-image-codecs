@@ -471,3 +471,65 @@ fn thumbnail_plans_stay_within_the_bytes_per_pixel_budget() {
         "3D preview plan fetches {per_voxel:.2} B/voxel ({bytes} B for {voxels} voxels)"
     );
 }
+
+#[test]
+fn expand_partial_refuses_a_prefix_of_headers_only_at_a_canvas_origin() {
+    // `ojph-origin-empty-resolution-1x21.j2c`, whose resolutions 0 and 1 hold no sample, with
+    // a `PLT` segment for its one 32-byte packet after the 12 bytes of `SOT` at 106, and
+    // `Psot` grown by those 6 bytes. Resolutions 0 and 1 have no packet, so no prefix.
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/codestreams/ojph-origin-empty-resolution-1x21.j2c");
+    let mut stream = std::fs::read(fixture).unwrap();
+    assert_eq!(stream[112..116], 46u32.to_be_bytes());
+    stream[112..116].copy_from_slice(&52u32.to_be_bytes());
+    stream.splice(118..118, [0xFF, 0x58, 0, 4, 0, 32]);
+    let full = tmp("empty-res.j2c");
+    std::fs::write(&full, &stream).unwrap();
+    let out = tmp("empty-res.pgm");
+    run(&[
+        "expand",
+        "-i",
+        full.to_str().unwrap(),
+        "-o",
+        out.to_str().unwrap(),
+        "--partial",
+    ]);
+    assert!(std::fs::read(&out).unwrap().starts_with(b"P5\n1 21\n"));
+
+    // Cut where the packet starts: the headers, which cover no resolution with a sample.
+    let headers = tmp("empty-res.part");
+    std::fs::write(&headers, &stream[..126]).unwrap();
+    let refused = ndic()
+        .args([
+            "expand",
+            "-i",
+            headers.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--partial",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success(), "{stderr}");
+    assert!(stderr.contains("covers no complete resolution"), "{stderr}");
+}
+
+/// `ndic inspect` reports where the image and the tile grid start on the reference grid when
+/// either is not at the origin, and says nothing more for a stream at the origin.
+#[test]
+fn inspect_reports_a_canvas_origin() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/codestreams/ojph-origin-odd-37x21.j2c");
+    let out = run(&["inspect", "--input", fixture.to_str().unwrap()]);
+    assert!(out.contains("SIZ: 42x24 "), "{out}");
+    assert!(
+        out.contains("  image origin (5, 3), image 37x21; tile-grid origin (0, 0)\n"),
+        "{out}"
+    );
+
+    let jph = make_jph("inspect");
+    let out = run(&["inspect", "--input", jph.to_str().unwrap()]);
+    assert!(out.contains("SIZ: 128x96 "), "{out}");
+    assert!(!out.contains("origin"), "{out}");
+}
