@@ -494,6 +494,31 @@ def test_a_numpy_level_count_is_checked_as_an_integer(dtype: type) -> None:
         check_precincts([[8, 8]] * 4, dtype(2))
 
 
+@pytest.mark.parametrize("precincts", [[[32, 32]], None])
+@pytest.mark.parametrize("dtype", [np.uint8, np.int64, np.uint64])
+def test_a_numpy_level_count_is_written_as_json(dtype: type, precincts: list | None) -> None:
+    """Codec metadata is JSON, and ``json.dumps`` refuses a NumPy integer."""
+    from nd_image_codecs import Htj2k
+
+    expected = {"xy_levels": 2, "reversible": True, "progression": "RPCL", "index": True}
+    if precincts is not None:
+        expected["precincts"] = precincts
+    for metadata in (
+        Htj2k(xy_levels=dtype(2), precincts=precincts).to_dict(),
+        Htj2kCodec(xy_levels=dtype(2), precincts=precincts).to_dict(),
+    ):
+        assert json.loads(json.dumps(metadata)) == {"name": "htj2k", "configuration": expected}
+        assert type(metadata["configuration"]["xy_levels"]) is int
+    # The builder, both when it emits the count asked for and when it lowers it for a small plane.
+    for shape, levels in (([256, 256], 2), ([16, 16], 1)):
+        series = codec_series(
+            ["y", "x"], shape, "uint16", "nd-lift-ht", xy_levels=dtype(2), precincts=precincts
+        )
+        configuration = json.loads(json.dumps(series))[-1]["configuration"]
+        assert configuration["xy_levels"] == levels
+        assert type(series[-1]["configuration"]["xy_levels"]) is int
+
+
 @needs_native
 def test_the_native_encoder_refuses_invalid_precincts_too() -> None:
     """The core applies the same rules at encode time, with the same words."""

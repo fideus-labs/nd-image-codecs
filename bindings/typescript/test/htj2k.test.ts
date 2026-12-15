@@ -372,4 +372,32 @@ describe.skipIf(!wasmBuilt)("Htj2k WASM core", () => {
     );
     expect(await codec.decode(new Uint8Array(committed))).toEqual(new Uint8Array(samples.buffer));
   });
+
+  it("refuses a plane that declares more than the chunk, without trapping", async () => {
+    // An all-zero plane is one empty packet, so patched to 32768 x 32768 it is still valid, and
+    // its 4 GiB of coefficients are past wasm32's 2 GiB allocation limit: an infallible
+    // allocation traps the instance (`RuntimeError: unreachable`) where a decode should fail.
+    const codec = Htj2k.fromConfig(
+      { name: "htj2k", configuration: { xy_levels: 0 } },
+      { shape: [16, 16], dtype: "uint16" },
+    );
+    const chunk = await codec.encode(new Uint8Array(16 * 16 * 2));
+    const plane = chunk.findIndex(
+      (_, i) => chunk[i] === 0xff && chunk[i + 1] === 0x4f && chunk[i + 2] === 0xff,
+    );
+    expect(plane).toBeGreaterThan(0);
+    // `SIZ`'s `Xsiz` and `Ysiz`, then, past the image offsets, `XTsiz` and `YTsiz`.
+    const siz = new DataView(chunk.buffer, chunk.byteOffset + plane);
+    for (const at of [8, 12, 24, 28]) {
+      expect(siz.getUint32(at)).toBe(16);
+      siz.setUint32(at, 32768);
+    }
+    await expect(codec.decode(chunk)).rejects.toThrow(
+      "plane declares 1x32768x32768, chunk header declares 16x16x1",
+    );
+    // The instance is still usable.
+    expect(await codec.decode(await codec.encode(new Uint8Array(512)))).toEqual(
+      new Uint8Array(512),
+    );
+  });
 });

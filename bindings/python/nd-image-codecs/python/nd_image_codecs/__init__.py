@@ -31,6 +31,7 @@ from __future__ import annotations
 from typing import Any, Literal
 
 from ._precincts import check_precincts as _check_precincts
+from ._precincts import plain_levels as _plain_levels
 
 __all__ = [
     "Htj2k",
@@ -137,15 +138,16 @@ class Htj2k:
         index: bool = True,
         precincts: list[list[int]] | None = None,
     ) -> None:
-        self.xy_levels = xy_levels
+        self.xy_levels = _plain_levels(xy_levels)
         self.reversible = reversible
         self.progression = progression
         self.index = index
         self.precincts: list[list[int]] | None = None
         if precincts is not None:
             try:
-                # `xy_levels` as given, not `int(xy_levels)`: what is checked is what is written.
-                self.precincts = _check_precincts(precincts, xy_levels)
+                # The value held, not `int(xy_levels)`, which would truncate a fraction:
+                # what is checked is what is written.
+                self.precincts = _check_precincts(precincts, self.xy_levels)
             except ValueError as err:
                 raise ValueError(f"htj2k: {err}") from None
 
@@ -438,7 +440,7 @@ def codec_series(
         if transforms:
             codecs.append({"name": "nd_lift", "configuration": {"version": "0.1", "transforms": transforms}})
         height, width = chunk_shape[y], chunk_shape[x]
-        emitted_levels = min(xy_levels, _xy_level_cap(height, width))
+        emitted_levels = min(_plain_levels(xy_levels), _xy_level_cap(height, width))
         configuration: dict[str, Any] = {
             "xy_levels": emitted_levels,
             "reversible": reversible,

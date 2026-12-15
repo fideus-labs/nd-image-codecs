@@ -26,7 +26,14 @@
   allocates only those resolutions and generates the packet order as it reads
   (`geometry::packet_visits`), stopping after the last packet it needs. So a
   short stream that declares a billion tiny precincts is refused, not
-  allocated, whichever resolution is asked for. See
+  allocated, whichever resolution is asked for. `packet_index` pairs the `PLT`
+  entries with that same order as it generates it, without collecting it
+  first. The planes are reserved fallibly, so a valid plane larger than the
+  target can allocate is an `Error::Unsupported`, not an abort: a 32768 ×
+  32768 plane is one example on wasm32, whose allocations stop at 2 GiB. The
+  `htj2k` codec compares a plane's `SIZ` with the chunk header before it
+  decodes the plane, not after, so a plane of a few bytes cannot make it
+  allocate more than the chunk holds. See
   [Byte-Range Access](docs/architecture/range-access.md#precincts-measured-guidance-for-region-plans)
   for what the partition costs and saves, and the
   [`htj2k` specification](spec/codecs/htj2k/README.md) for the rules.
@@ -48,7 +55,9 @@
     Migration: add an arm for it, or a wildcard arm, to an exhaustive `match`.
 
   The Python and TypeScript additions are keyword-only or optional and break
-  nothing. `ndic series --validate-codec` now validates an `htj2k` object as
+  nothing. In Python, `Htj2k`, `Htj2kCodec` and `codec_series` write an
+  `xy_levels` given as a NumPy integer as a plain `int`, so their metadata
+  serializes to JSON. `ndic series --validate-codec` now validates an `htj2k` object as
   the codec does when an array is opened, so it also refuses an `xy_levels`
   above 32 and an unknown `progression`, which it used to echo back. Likewise
   `ndic_codestream::encode_image` and `ndic compress --levels` refuse more than
