@@ -336,6 +336,10 @@ tested against our decode of the unpatched stream and not against OpenJPH.
 - [x] Unsafe check: `git diff` shows no hunk inside `mod neon` or `mod avx2`, and
       `grep -rnw unsafe --include='*.rs' crates bindings bench` finds no new code line
       (13 matching lines at the merge base).
+      Amended in review pass 2 (Decisions Made, the overflow row): the scalar-tail argument
+      of each lifting kernel in `mod portable`, `mod neon` and `mod avx2` now names the safe
+      wrapping helpers `dwt::undo_update` / `dwt::undo_predict`. Those four hunks are the
+      only ones inside the kernel modules; the `grep` count is unchanged.
 - [x] Record results in progress.md and mark the acceptance criteria below.
 - **Status:** complete
 
@@ -396,9 +400,12 @@ pull request after the reviews. What it has to say is written out for it in prog
 - [x] A9. `scripts/bench-ab.sh` reports no regression on the existing `htj2k/*` and
       `transform/*` rows, and the two new `transform/dwt53_inv_2048*` rows are registered.
       **Met as the gate defines it, with a reservation. `scripts/bench-ab.sh` exited 0 for `--filter transform/` (44 rows, 22 of them the new ones) and `--filter htj2k/` (72 rows): no row regressed. The machine was too loaded for the report to show more than that; the measured spread and a second comparison are in progress.md, Phase 6.**
-- [x] A10. No new `unsafe`, no new `allow(unsafe_code)`, no edit inside the two `core::arch`
-      modules, workspace lints untouched.
-      **Met. `grep -rnw unsafe` finds 13 lines, as at the merge base. The hunks of `dwt/simd.rs` are the header, the import, and additions after `synthesize_row`, `inverse_level` and `inverse_53`; none is inside `mod portable`, `mod neon` or `mod avx2`. No `Cargo.toml` changed.**
+- [x] A10. No new `unsafe`, no new `allow(unsafe_code)`, no `unsafe` scope widened, no edit
+      to the vector code or the `unsafe` blocks of the two `core::arch` modules, workspace
+      lints untouched. (First worded "no edit inside the two `core::arch` modules"; widened
+      to this in review pass 2, when the overflow fix of Decisions Made had to reach the
+      scalar tails.)
+      **Met. `grep -rnw unsafe` finds 13 lines, as at the merge base. Inside the kernel modules `git diff` of `dwt/simd.rs` has four hunks (lines 67, 164, 176 and 262 of the new file), which replace the scalar tails of the two inverse kernels, `update_sub` and `predict_add`, with the safe `const fn` `dwt::undo_update` and `dwt::undo_predict`: one hunk for both loops of `mod portable`, one per kernel in `mod neon`, one for both kernels in `mod avx2`. The tail is the argument of an `unsafe` call that was already there; no vector intrinsic, `SAFETY` comment or `unsafe` block changed. The other hunks are the header, the import, `synthesize_row`, and additions after it, `inverse_level` and `inverse_53`. No `Cargo.toml` changed.**
 - [x] A11. The gates of Phase 6 pass: format, clippy pedantic on all targets, the workspace
       tests with CI's features, the `wasm32` check, the docs check.
       **Met. `cargo fmt --all --check`; `cargo clippy --workspace --all-targets` with and without the features, and with `-D warnings`; the workspace tests; `cargo check -p ndic-zarr --target wasm32-unknown-unknown --features wasm`; `npm run check` in `docs/` (exit 0). `cargo doc` gives 6 warnings, all in lines this branch did not write.**
