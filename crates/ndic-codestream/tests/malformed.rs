@@ -111,6 +111,36 @@ fn a_short_plt_under_a_huge_precinct_grid_is_refused_without_enumerating() {
     }
 }
 
+/// The other side of the count check: a `SIZ` shrunk from 4 x 4 to 2 x 2 leaves the `PLT`
+/// listing the 16 packets of the 1 x 1 precincts the stream was coded with, where the
+/// header now gives 4.
+#[test]
+fn a_plt_listing_more_packets_than_the_precinct_grid_is_refused() {
+    let samples = [0i32; 16];
+    let plane = CoeffPlane::new(&samples, 4, 4).unwrap();
+    let params = EncodeParams {
+        xy_levels: 0,
+        precincts: vec![[1, 1]],
+        ..EncodeParams::default()
+    };
+    let mut m = encode_image(&[plane], SampleType::U8, &params).expect("encode");
+    assert_eq!(
+        Codestream::parse(&m).unwrap().packet_index().unwrap().len(),
+        16
+    );
+    let siz_payload = 6usize; // SOC(2) + marker(2) + Lsiz(2)
+    for at in [2, 6, 18, 22] {
+        m[siz_payload + at..siz_payload + at + 4].copy_from_slice(&2u32.to_be_bytes());
+    }
+    let cs = Codestream::parse(&m).expect("headers parse");
+    assert_eq!((cs.siz.xsiz, cs.siz.ysiz), (2, 2));
+    let message = cs.packet_index().unwrap_err().to_string();
+    assert!(
+        message.contains("PLT lists more packets than expected"),
+        "{message}"
+    );
+}
+
 /// The same attack on a stream with several resolutions, where the one asked for is cheap and
 /// a finer one declares the huge grid: five levels over a 32768 x 32768 canvas, maximal
 /// precincts below resolution 5 and 2 x 2 precincts at it, 268,435,461 packets in all.

@@ -141,12 +141,12 @@ pub fn encode_image_if_indexable(
 fn unindexable(packets: usize, segments: usize) -> Error {
     let capacity = segments * (PLT_PAYLOAD_MAX - 1);
     let message = if packets > capacity {
-        format!(
+        alloc::format!(
             "the precincts give {packets} packets, more than the {capacity} the PLT segments \
              of one tile-part can index; use larger precincts, or write no PLT index"
         )
     } else {
-        format!(
+        alloc::format!(
             "the {packets} packet lengths need more than the {segments} PLT segments of one \
              tile-part; use larger precincts, or write no PLT index"
         )

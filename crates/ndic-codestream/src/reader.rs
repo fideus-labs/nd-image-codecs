@@ -455,15 +455,15 @@ impl<'a> Codestream<'a> {
             ));
         }
 
+        // The counts agree, so the order has exactly one packet per `PLT`
+        // entry and the zip below pairs them all.
         let order = self.packet_sequence();
+        debug_assert_eq!(order.len(), listed);
         let mut spans = Vec::with_capacity(order.len());
-        let mut oi = 0;
+        let mut order = order.into_iter();
         for tp in &self.tile_parts {
             let mut off = tp.body.start;
-            for &len in &tp.plt {
-                let Some(&(comp, res, px, py)) = order.get(oi) else {
-                    return Err(err(off, "PLT lists more packets than expected"));
-                };
+            for (&len, (comp, res, px, py)) in tp.plt.iter().zip(order.by_ref()) {
                 spans.push(PacketSpan {
                     comp,
                     res,
@@ -472,17 +472,10 @@ impl<'a> Codestream<'a> {
                     len: len as usize,
                 });
                 off += len as usize;
-                oi += 1;
             }
             if off != tp.body.end {
                 return Err(err(off, "PLT lengths do not cover the tile-part body"));
             }
-        }
-        if oi != order.len() {
-            return Err(err(
-                self.data.len(),
-                "PLT covers fewer packets than expected",
-            ));
         }
         Ok(spans)
     }
