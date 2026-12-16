@@ -17,6 +17,11 @@ The block transform and coder are **not** maintained in this repository:
 pure-Rust ground-up implementation that produces bit-for-bit identical
 streams to the reference C library on little-endian targets — and proves it
 in its own CI against the upstream test suite's checksums and `zfp-sys`.
+The exceptions are C bugs it fixes; the one this codec can hit is a lossy
+float block below 2^-98 (`f32`) or 2^-962 (`f64`), whose values C loses
+(zfp issue #119). zfp-rs keeps them down to 2^-120 (`f32`) or 2^-1013
+(`f64`), and C decodes those streams; below that, a lossy decode gives
+zeros in both.
 What `ndic-zfp` adds on top is the Zarr chunk semantics (dimension
 squeezing, narrow-integer promotion), the computed brick index, and the
 codec/binding surface.
@@ -50,6 +55,11 @@ metadata implies; anything else is refused as malformed.
 | Fixed-accuracy | `FixedAccuracy(tol)` | Absolute error ≤ `tol` (float data), variable size |
 | Fixed-precision | `FixedPrecision(planes)` | Fixed number of bit planes retained |
 | Reversible | `Reversible` | Bit-for-bit lossless |
+
+A fixed rate is refused as an invalid argument unless a block's budget,
+`rate × 4^d` bits rounded, is one `zfp-rs` accepts: at least one bit for
+integer samples, and at most 16658 (`ZFP_MAX_BITS`), about 65 bits per value
+in 4D.
 
 Native sample types: `f32`, `f64`, `i32`, `i64`. The chunk layer promotes
 `u8`/`i8`/`u16`/`i16` into `i32` exactly as the C library's

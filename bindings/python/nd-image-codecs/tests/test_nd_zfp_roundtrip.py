@@ -158,6 +158,19 @@ def test_streams_match_the_c_reference_via_imagecodecs() -> None:
     ).reshape(4, 8, 8)
     np.testing.assert_array_equal(back, data)
 
+    # A lossy float block below 2^-98 is where the bytes may differ (zfp
+    # issue #119): C's scale overflows and loses the values, zfp-rs keeps
+    # them down to 2^-120 (below that, both decoders give zeros). Each side
+    # still decodes the other's stream as the other does.
+    tiny = np.full(4, 2.0**-110, dtype=np.float32)
+    ours_tiny = _native.nd_zfp_encode(tiny.tobytes(), [4], "float32", mode="fixed_rate", rate=8.0)
+    theirs_tiny = imagecodecs.zfp_encode(tiny, mode=imagecodecs.ZFP.MODE.FIXED_RATE, level=8)
+    np.testing.assert_array_equal(imagecodecs.zfp_decode(ours_tiny), tiny)
+    back_tiny = _native.nd_zfp_decode(theirs_tiny, [4], "float32", mode="fixed_rate", rate=8.0)
+    np.testing.assert_array_equal(
+        np.frombuffer(back_tiny, dtype=np.float32), imagecodecs.zfp_decode(theirs_tiny)
+    )
+
 
 @needs_native
 def test_metadata_round_trips_and_bad_configs_are_refused() -> None:
