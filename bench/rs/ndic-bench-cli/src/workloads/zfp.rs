@@ -11,6 +11,9 @@
 //! offset (what a ranged reader fetches), `bytes_in` the whole chunk — the
 //! record's "ratio" is the fetched fraction, and the timed region is the
 //! brick's actual decode ([`ndic_zfp::decompress_brick`]).
+//!
+//! `chunk_encode_f32_tzyx_4x16x64x64` encodes a 4D field, which ZFP codes
+//! on a path of its own: `4⁴` blocks, not the `4³` ones of the volume.
 
 use std::time::Instant;
 
@@ -18,12 +21,18 @@ use ndic_bench_core::{BenchConfig, BenchEntry, BenchOutput};
 use ndic_zfp::{BrickIndex, NdZfpConfig, ZfpDtype, ZfpScalarKind};
 
 const SHAPE: [usize; 3] = [32, 64, 64];
+/// Two volumes back to back, read as four time points of 16 slices: the
+/// field a chunk of the Python `tczyx` lane compresses as, `y` and `x` halved.
+const SHAPE_4D: [usize; 4] = [4, 16, 64, 64];
 const WARMUP: usize = 3;
 const SAMPLES: usize = 20;
 const RATE: f64 = 8.0;
 
 inventory::submit! {
     BenchEntry::new("zfp", "chunk_encode_f32_zyx_32x64x64", bench_encode)
+}
+inventory::submit! {
+    BenchEntry::new("zfp", "chunk_encode_f32_tzyx_4x16x64x64", bench_encode_4d)
 }
 inventory::submit! {
     BenchEntry::new("zfp", "chunk_decode_f32_zyx_32x64x64", bench_decode)
@@ -59,11 +68,12 @@ fn config_for(cfg: &BenchConfig) -> Option<NdZfpConfig> {
 /// A deterministic correlated float volume (little-endian `f32` bytes):
 /// smooth and separable with small noise, the field ZFP's transform is
 /// built for — mirroring the family's simulation/microscopy targets.
-fn correlated_volume_f32_bytes() -> Vec<u8> {
+/// `volumes` of them follow one another, alike but for their noise.
+fn correlated_volume_f32_bytes(volumes: usize) -> Vec<u8> {
     let [nz, ny, nx] = SHAPE;
-    let mut bytes = Vec::with_capacity(nz * ny * nx * 4);
+    let mut bytes = Vec::with_capacity(volumes * nz * ny * nx * 4);
     let mut noise: u32 = 0x9e37_79b9;
-    for z in 0..nz {
+    for z in (0..volumes).flat_map(|_| 0..nz) {
         for y in 0..ny {
             for x in 0..nx {
                 let f = (z * (nz - z) * 4) + (y * (ny - y)) + (x * (nx - x));
@@ -92,13 +102,21 @@ fn time_samples(iters: usize, mut f: impl FnMut()) -> Vec<u64> {
 }
 
 fn bench_encode(cfg: &BenchConfig) -> BenchOutput {
+    encode(cfg, 1, &SHAPE)
+}
+
+fn bench_encode_4d(cfg: &BenchConfig) -> BenchOutput {
+    encode(cfg, 2, &SHAPE_4D)
+}
+
+fn encode(cfg: &BenchConfig, volumes: usize, shape: &[usize]) -> BenchOutput {
     let Some(config) = config_for(cfg) else {
         return BenchOutput::default();
     };
-    let input = correlated_volume_f32_bytes();
+    let input = correlated_volume_f32_bytes(volumes);
     let mut chunk = Vec::new();
     let raw_ns = time_samples(WARMUP + SAMPLES, || {
-        chunk = ndic_zfp::encode_chunk(&input, &SHAPE, ZfpDtype::F32, &config)
+        chunk = ndic_zfp::encode_chunk(&input, shape, ZfpDtype::F32, &config)
             .expect("bench volume encodes");
         std::hint::black_box(&chunk);
     });
@@ -113,7 +131,7 @@ fn bench_decode(cfg: &BenchConfig) -> BenchOutput {
     let Some(config) = config_for(cfg) else {
         return BenchOutput::default();
     };
-    let input = correlated_volume_f32_bytes();
+    let input = correlated_volume_f32_bytes(1);
     let chunk =
         ndic_zfp::encode_chunk(&input, &SHAPE, ZfpDtype::F32, &config).expect("chunk encodes");
     let raw_ns = time_samples(WARMUP + SAMPLES, || {
@@ -140,7 +158,7 @@ fn bench_brick_bytes(cfg: &BenchConfig) -> BenchOutput {
         // Random brick access is the fixed-rate lane's story only.
         return BenchOutput::default();
     }
-    let input = correlated_volume_f32_bytes();
+    let input = correlated_volume_f32_bytes(1);
     let chunk =
         ndic_zfp::encode_chunk(&input, &SHAPE, ZfpDtype::F32, &config).expect("chunk encodes");
     let index = BrickIndex::fixed_rate(&SHAPE, ZfpScalarKind::F32, RATE).expect("index");

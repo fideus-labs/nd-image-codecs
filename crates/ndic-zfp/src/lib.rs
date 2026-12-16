@@ -9,9 +9,9 @@
 //! The block transform and coder are delegated to the pure-Rust
 //! [`zfp-rs`](https://crates.io/crates/zfp-rs) crate rather than a port
 //! maintained here; `zfp-rs` produces bit-for-bit identical streams to the
-//! LLNL C reference implementation on little-endian targets and verifies
-//! that against the upstream test suite's checksums and `zfp-sys` in its
-//! own CI.
+//! LLNL C reference implementation on little-endian targets, bar the C bugs
+//! it fixes, and verifies that against the upstream test suite's checksums
+//! and `zfp-sys` in its own CI.
 //!
 //! ## Stream format
 //!
@@ -44,7 +44,7 @@
 
 use ndic_core::{Error, Result};
 use zfp_rs::{
-    ZfpBitStream, ZfpConfig, ZfpDimensionality, ZfpField, ZfpFieldMut, ZfpHeaderMask,
+    ZFP_MAX_BITS, ZfpBitStream, ZfpConfig, ZfpDimensionality, ZfpField, ZfpFieldMut, ZfpHeaderMask,
     ZfpScalarType, ZfpStreamAlignment,
 };
 
@@ -107,15 +107,27 @@ impl ZfpMode {
     }
 
     /// The `zfp-rs` expert-parameter configuration for this mode.
-    fn config(self, scalar: ZfpScalarType, dims: ZfpDimensionality) -> ZfpConfig {
-        match self {
+    ///
+    /// # Errors
+    /// [`Error::InvalidArgument`] for a rate whose per-block bit budget is
+    /// none at all for an integer type, or more than `ZFP_MAX_BITS`.
+    fn config(self, scalar: ZfpScalarType, dims: ZfpDimensionality) -> Result<ZfpConfig> {
+        Ok(match self {
             Self::FixedRate(rate) => {
-                ZfpConfig::fixed_rate(rate, scalar, dims, ZfpStreamAlignment::None)
+                ZfpConfig::fixed_rate(rate, scalar, dims, ZfpStreamAlignment::Unaligned).map_err(
+                    |_| {
+                        invalid(format!(
+                            "nd_zfp: fixed rate {rate} gives a {}D {scalar:?} block a budget \
+                             outside 1..={ZFP_MAX_BITS} bits",
+                            u32::from(dims)
+                        ))
+                    },
+                )?
             }
             Self::FixedAccuracy(tol) => ZfpConfig::fixed_accuracy(tol),
             Self::FixedPrecision(p) => ZfpConfig::fixed_precision(p),
             Self::Reversible => ZfpConfig::reversible(),
-        }
+        })
     }
 }
 
@@ -135,10 +147,10 @@ pub enum ZfpScalarKind {
 impl ZfpScalarKind {
     fn to_zfp(self) -> ZfpScalarType {
         match self {
-            Self::I32 => ZfpScalarType::Int32,
-            Self::I64 => ZfpScalarType::Int64,
-            Self::F32 => ZfpScalarType::Float,
-            Self::F64 => ZfpScalarType::Double,
+            Self::I32 => ZfpScalarType::I32,
+            Self::I64 => ZfpScalarType::I64,
+            Self::F32 => ZfpScalarType::F32,
+            Self::F64 => ZfpScalarType::F64,
         }
     }
 }
@@ -173,6 +185,11 @@ impl ZfpElement for f64 {
 
 fn invalid(message: String) -> Error {
     Error::InvalidArgument { message }
+}
+
+/// A `zfp-rs` error the caller's arguments caused.
+fn zfp_invalid(e: impl core::fmt::Display) -> Error {
+    invalid(format!("nd_zfp: {e}"))
 }
 
 fn malformed(message: String) -> Error {
@@ -220,24 +237,12 @@ fn rev_dims(shape: &[usize]) -> [usize; 4] {
     dims
 }
 
-fn field_of<'a, T: ZfpElement>(data: &'a [T], shape: &[usize]) -> ZfpField<'a> {
-    let d = rev_dims(shape);
-    match shape.len() {
-        1 => ZfpField::new(data, [d[0]]),
-        2 => ZfpField::new(data, [d[0], d[1]]),
-        3 => ZfpField::new(data, [d[0], d[1], d[2]]),
-        _ => ZfpField::new(data, [d[0], d[1], d[2], d[3]]),
-    }
+fn field_of<'a, T: ZfpElement>(data: &'a [T], shape: &[usize]) -> Result<ZfpField<'a>> {
+    ZfpField::new(data, rev_dims(shape)).map_err(zfp_invalid)
 }
 
-fn field_mut_of<'a, T: ZfpElement>(data: &'a mut [T], shape: &[usize]) -> ZfpFieldMut<'a> {
-    let d = rev_dims(shape);
-    match shape.len() {
-        1 => ZfpFieldMut::new(data, [d[0]]),
-        2 => ZfpFieldMut::new(data, [d[0], d[1]]),
-        3 => ZfpFieldMut::new(data, [d[0], d[1], d[2]]),
-        _ => ZfpFieldMut::new(data, [d[0], d[1], d[2], d[3]]),
-    }
+fn field_mut_of<'a, T: ZfpElement>(data: &'a mut [T], shape: &[usize]) -> Result<ZfpFieldMut<'a>> {
+    ZfpFieldMut::new(data, rev_dims(shape)).map_err(zfp_invalid)
 }
 
 /// Compress a 1D–4D row-major array into a self-describing ZFP stream
@@ -250,23 +255,20 @@ pub fn compress<T: ZfpElement>(data: &[T], shape: &[usize], mode: ZfpMode) -> Re
     let dims = validate_shape_len(shape, data.len(), "input")?;
     mode.validate()?;
     let scalar = T::kind().to_zfp();
-    let config = mode.config(scalar, dims);
-    let capacity = config.maximum_size(scalar, shape);
-    if capacity == 0 {
-        return Err(invalid(format!(
-            "nd_zfp: shape {shape:?} exceeds the ZFP stream size bounds"
-        )));
-    }
-    let field = field_of(data, shape);
-    let mut bs = ZfpBitStream::new(capacity);
-    if bs.write_header(&config, &field, ZfpHeaderMask::FULL) == 0 {
-        return Err(invalid(format!(
-            "nd_zfp: shape {shape:?} exceeds the ZFP header metadata bounds"
-        )));
-    }
-    bs.compress(&config, &field)
-        .map_err(|e| invalid(format!("nd_zfp compress: {e}")))?;
-    Ok(bs.into_vec())
+    let config = mode.config(scalar, dims)?;
+    let capacity = config
+        .maximum_size(scalar, rev_dims(shape))
+        .ok_or_else(|| {
+            invalid(format!(
+                "nd_zfp: shape {shape:?} exceeds the ZFP stream size bounds"
+            ))
+        })?;
+    let field = field_of(data, shape)?;
+    let mut bs = ZfpBitStream::new(capacity).map_err(zfp_invalid)?;
+    bs.write_header(&config, &field.metadata(), ZfpHeaderMask::FULL)
+        .map_err(zfp_invalid)?;
+    bs.compress(&config, &field).map_err(zfp_invalid)?;
+    bs.into_bytes().map_err(zfp_invalid)
 }
 
 /// Decompress a stream produced with the same `shape` and `mode` into a
@@ -286,7 +288,7 @@ pub fn decompress<T: ZfpElement>(
     let dims = validate_shape_len(shape, out.len(), "output")?;
     mode.validate()?;
     let scalar = T::kind().to_zfp();
-    let config = mode.config(scalar, dims);
+    let config = mode.config(scalar, dims)?;
     let mut bs = padded_stream(bytes, &config, scalar, shape)?;
     let header = read_checked_header(&mut bs, &config, scalar, shape)?;
     if matches!(mode, ZfpMode::FixedRate(_)) {
@@ -298,7 +300,7 @@ pub fn decompress<T: ZfpElement>(
             )));
         }
     }
-    let mut field = field_mut_of(out, shape);
+    let mut field = field_mut_of(out, shape)?;
     bs.decompress(&config, &mut field)
         .map_err(|e| malformed(format!("nd_zfp decompress: {e}")))?;
     Ok(())
@@ -314,12 +316,13 @@ fn padded_stream(
     scalar: ZfpScalarType,
     shape: &[usize],
 ) -> Result<ZfpBitStream> {
-    let max = config.maximum_size(scalar, shape);
-    if max == 0 {
-        return Err(invalid(format!(
-            "nd_zfp: shape {shape:?} exceeds the ZFP stream size bounds"
-        )));
-    }
+    let max = config
+        .maximum_size(scalar, rev_dims(shape))
+        .ok_or_else(|| {
+            invalid(format!(
+                "nd_zfp: shape {shape:?} exceeds the ZFP stream size bounds"
+            ))
+        })?;
     if bytes.len() > max {
         return Err(malformed(format!(
             "nd_zfp: stream is {} bytes but this configuration compresses to at most {max}",
@@ -337,7 +340,7 @@ fn padded_stream(
         words.push(u64::from_le_bytes(word));
     }
     words.resize(nwords, 0);
-    Ok(ZfpBitStream::from_buffer(words))
+    Ok(ZfpBitStream::from_words(words))
 }
 
 /// Read the full header and require it to declare exactly the expected
@@ -407,7 +410,7 @@ impl BrickIndex {
         let dims = validate_shape(shape)?;
         let mode = ZfpMode::FixedRate(rate);
         mode.validate()?;
-        let config = mode.config(scalar.to_zfp(), dims);
+        let config = mode.config(scalar.to_zfp(), dims)?;
         let mode_word_bits = if config.mode_bits() <= MODE_SHORT_MAX {
             12
         } else {
@@ -536,7 +539,7 @@ impl<T: ZfpElement> BrickReader<T> {
             )));
         }
         let scalar = T::kind().to_zfp();
-        let config = ZfpMode::FixedRate(rate).config(scalar, dims);
+        let config = ZfpMode::FixedRate(rate).config(scalar, dims)?;
         let mut stream = padded_stream(bytes, &config, scalar, shape)?;
         read_checked_header(&mut stream, &config, scalar, shape)?;
         Ok(Self {
@@ -572,7 +575,7 @@ impl<T: ZfpElement> BrickReader<T> {
             .map(|(&n, &b)| (n - b * 4).min(4))
             .collect();
         let mut out = vec![T::default(); brick_shape.iter().product()];
-        let mut field = field_mut_of(&mut out, &brick_shape);
+        let mut field = field_mut_of(&mut out, &brick_shape)?;
         self.stream
             .decompress(&self.config, &mut field)
             .map_err(|e| malformed(format!("nd_zfp decompress brick {k}: {e}")))?;
@@ -794,6 +797,30 @@ mod tests {
     }
 
     #[test]
+    fn truncated_stream_tail_is_zero_padded_not_overread() {
+        // A cut that ends mid-word: the tail is padded with zero bits, so
+        // `zfp-rs` 1.0 decodes it (lossily) instead of failing or panicking.
+        let shape = [8, 8];
+        let data: Vec<f32> = smooth(&shape);
+        let good = compress(&data, &shape, ZfpMode::Reversible).expect("compress");
+        let mut out = vec![0.0f32; data.len()];
+        for len in [13, good.len() / 2 + 1, good.len() - 3] {
+            assert_ne!(len % 8, 0);
+            decompress(&good[..len], &shape, ZfpMode::Reversible, &mut out).expect("padded");
+        }
+    }
+
+    #[test]
+    fn header_bound_overflow_is_invalid_argument() {
+        // 3D and 4D headers cannot encode an axis this long.
+        let data = vec![0.0f32; 70_000];
+        for shape in [[1, 1, 70_000].as_slice(), &[1, 1, 1, 70_000]] {
+            let err = compress(&data, shape, ZfpMode::Reversible);
+            assert!(matches!(err, Err(Error::InvalidArgument { .. })), "{err:?}");
+        }
+    }
+
+    #[test]
     fn shape_and_mode_violations_are_refused() {
         let data = vec![0.0f32; 16];
         assert!(compress(&data, &[], ZfpMode::Reversible).is_err());
@@ -802,6 +829,29 @@ mod tests {
         assert!(compress(&data, &[4, 5], ZfpMode::Reversible).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedRate(0.0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedRate(f64::NAN)).is_err());
+        // Rates refused for their block budget: one bit over `ZFP_MAX_BITS`
+        // (16658) in a 4D block, which 0.1 accepted, and no bits at all for
+        // an integer type. Errors, never panics.
+        let block = [4, 4, 4, 4];
+        let (max, over) = (16658.0 / 256.0, 16659.0 / 256.0);
+        let at_max = compress(&[1.5f64; 256], &block, ZfpMode::FixedRate(max)).expect("max");
+        let mut out = vec![0.0f64; 256];
+        decompress(&at_max, &block, ZfpMode::FixedRate(max), &mut out).expect("max");
+        assert!(BrickIndex::fixed_rate(&block, ZfpScalarKind::F64, max).is_ok());
+        for refused in [
+            compress(&[1.5f64; 256], &block, ZfpMode::FixedRate(over)),
+            decompress(&at_max, &block, ZfpMode::FixedRate(over), &mut out).map(|()| vec![]),
+            BrickIndex::fixed_rate(&block, ZfpScalarKind::F64, over).map(|_| vec![]),
+            compress(&[0i32; 16], &[4, 4], ZfpMode::FixedRate(0.01)),
+        ] {
+            assert!(matches!(refused, Err(Error::InvalidArgument { .. })));
+        }
+        let err = BrickIndex::fixed_rate(&block, ZfpScalarKind::F64, over).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: nd_zfp: fixed rate 65.07421875 gives a 4D F64 block a budget \
+             outside 1..=16658 bits"
+        );
         assert!(compress(&data, &[4, 4], ZfpMode::FixedAccuracy(-1.0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedPrecision(0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedPrecision(65)).is_err());

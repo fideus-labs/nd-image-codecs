@@ -22,6 +22,31 @@
   TypeScript bindings only stringify the error, so for them the message is all
   that changes.
 
+- **zfp**: `ZfpElement`'s supertrait is now `zfp-rs` 1.0's `ZfpScalar`
+
+  1.0 replaced that trait's `scalar_type()` with the constant `SCALAR_TYPE`, so
+  generic code calling `T::scalar_type()` on a `T: ndic_zfp::ZfpElement` no
+  longer compiles. Migration: `T::kind()` gives this crate's `ZfpScalarKind`,
+  and `T::SCALAR_TYPE` gives `zfp-rs`'s `ZfpScalarType`, whose variants 1.0
+  renamed (`Float` is now `F32`). A chunk 0.1 wrote at a fixed rate whose
+  block budget is 16659 to 32768 bits no longer reads back (see below).
+
+### ⚡ Performance
+
+- **zfp**: bump zfp-rs to 1.0.1
+
+  `zfp-rs` 1.0 no longer writes each bit through an indirect call
+  (`&mut dyn ZfpBitStreamMutOps`), as 0.1 did. It writes the bytes 0.1 wrote,
+  except for a lossy float block whose largest magnitude is below 2^-98
+  (`f32`) or 2^-962 (`f64`): 0.1, like the C library, lost its values (zfp
+  issue #119), and 1.0 keeps them down to 2^-120 (`f32`) or 2^-1013 (`f64`).
+  Below that, a lossy decode still gives zeros, here and in C. The decoder is
+  unchanged, so existing chunks decode to the same samples. Fixed rates 1.0 refuses, a block budget
+  (`rate × 4^d` bits, rounded) of zero for an integer type or above 16658 bits
+  (`ZFP_MAX_BITS`, more bits per value than any sample type holds), are now
+  `Error::InvalidArgument`, so a chunk 0.1 wrote at a budget of 16659 to 32768
+  bits no longer reads back.
+
 ### 📦 Build
 
 - pin the Rust toolchain to 1.100.1
