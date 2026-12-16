@@ -87,6 +87,35 @@ fn roundtrips_small_fixed_blocks() {
 }
 
 #[test]
+fn decode_leaves_stride_padding_untouched() {
+    let (width, height, stride) = (5, 3, 8);
+    let samples: Vec<_> = (-7..=7).map(|v| coeff_to_sign_magnitude(v, 23)).collect();
+    let coded = encode_block(&samples, width, height, width, 7).unwrap();
+    let mut out = vec![u32::MAX; (height - 1) * stride + width];
+    decode_block(
+        &coded,
+        &mut out,
+        width,
+        height,
+        stride,
+        7,
+        &BlockPasses::cleanup_only(coded.len()),
+        false,
+    )
+    .unwrap();
+
+    for (row, expected) in out.chunks(stride).zip(samples.chunks_exact(width)) {
+        for (&got, &want) in row.iter().zip(expected) {
+            assert_eq!(
+                sign_magnitude_to_coeff(got, 23),
+                sign_magnitude_to_coeff(want, 23)
+            );
+        }
+        assert!(row[width..].iter().all(|&v| v == u32::MAX));
+    }
+}
+
+#[test]
 fn roundtrips_dense_and_sparse_64x64() {
     // Dense pseudo-random block (LCG so the test is deterministic).
     let mut state = 0x1234_5678u64;
