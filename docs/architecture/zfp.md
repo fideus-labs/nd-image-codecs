@@ -19,7 +19,9 @@ streams to the reference C library on little-endian targets — and proves it
 in its own CI against the upstream test suite's checksums and `zfp-sys`.
 The exceptions are C bugs it fixes; the one this codec can hit is a lossy
 float block below 2^-98 (`f32`) or 2^-962 (`f64`), whose values C loses
-(zfp issue #119). C still decodes those streams.
+(zfp issue #119). zfp-rs keeps them down to 2^-120 (`f32`) or 2^-1013
+(`f64`), and C decodes those streams; below that, a lossy decode gives
+zeros in both.
 What `ndic-zfp` adds on top is the Zarr chunk semantics (dimension
 squeezing, narrow-integer promotion), the computed brick index, and the
 codec/binding surface.

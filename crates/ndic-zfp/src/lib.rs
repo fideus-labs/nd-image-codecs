@@ -44,7 +44,7 @@
 
 use ndic_core::{Error, Result};
 use zfp_rs::{
-    ZfpBitStream, ZfpConfig, ZfpDimensionality, ZfpField, ZfpFieldMut, ZfpHeaderMask,
+    ZFP_MAX_BITS, ZfpBitStream, ZfpConfig, ZfpDimensionality, ZfpField, ZfpFieldMut, ZfpHeaderMask,
     ZfpScalarType, ZfpStreamAlignment,
 };
 
@@ -114,8 +114,15 @@ impl ZfpMode {
     fn config(self, scalar: ZfpScalarType, dims: ZfpDimensionality) -> Result<ZfpConfig> {
         Ok(match self {
             Self::FixedRate(rate) => {
-                ZfpConfig::fixed_rate(rate, scalar, dims, ZfpStreamAlignment::Unaligned)
-                    .map_err(|e| invalid(format!("nd_zfp: {e}: {rate}")))?
+                ZfpConfig::fixed_rate(rate, scalar, dims, ZfpStreamAlignment::Unaligned).map_err(
+                    |_| {
+                        invalid(format!(
+                            "nd_zfp: fixed rate {rate} gives a {}D {scalar:?} block a budget \
+                             outside 1..={ZFP_MAX_BITS} bits",
+                            u32::from(dims)
+                        ))
+                    },
+                )?
             }
             Self::FixedAccuracy(tol) => ZfpConfig::fixed_accuracy(tol),
             Self::FixedPrecision(p) => ZfpConfig::fixed_precision(p),
@@ -839,6 +846,12 @@ mod tests {
         ] {
             assert!(matches!(refused, Err(Error::InvalidArgument { .. })));
         }
+        let err = BrickIndex::fixed_rate(&block, ZfpScalarKind::F64, over).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid argument: nd_zfp: fixed rate 65.07421875 gives a 4D F64 block a budget \
+             outside 1..=16658 bits"
+        );
         assert!(compress(&data, &[4, 4], ZfpMode::FixedAccuracy(-1.0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedPrecision(0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedPrecision(65)).is_err());

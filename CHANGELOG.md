@@ -139,8 +139,9 @@
   (`&mut dyn ZfpBitStreamMutOps`), as 0.1 did. It writes the bytes 0.1 wrote,
   except for a lossy float block whose largest magnitude is below 2^-98
   (`f32`) or 2^-962 (`f64`): 0.1, like the C library, lost its values (zfp
-  issue #119), and 1.0 keeps them. The decoder is unchanged, so existing
-  chunks decode to the same samples. Fixed rates 1.0 refuses, a block budget
+  issue #119), and 1.0 keeps them down to 2^-120 (`f32`) or 2^-1013 (`f64`).
+  Below that, a lossy decode still gives zeros, here and in C. The decoder is
+  unchanged, so existing chunks decode to the same samples. Fixed rates 1.0 refuses, a block budget
   (`rate × 4^d` bits, rounded) of zero for an integer type or above 16658 bits
   (`ZFP_MAX_BITS`, more bits per value than any sample type holds), are now
   `Error::InvalidArgument`, so a chunk 0.1 wrote at a budget of 16659 to 32768

@@ -81,7 +81,8 @@ copied a private rounding formula of `zfp-rs`.
 The 602 byte-identical streams above have no lossy float block below 2^-98 (`f32`) or
 2^-962 (`f64`). Such a block is a documented difference in 1.0 (its
 `docs/differences-from-c.md`, zfp issue #119): 0.1 and C lose its values, 1.0 keeps
-them, so the bytes differ. Four `f32` samples of 2^-110 at rate 8 decode to −2^-108 from
+them, so the bytes differ. The decoder, unchanged and matching C, still gives zeros for a
+lossy block below 2^-120 (`f32`) or 2^-1013 (`f64`). Four `f32` samples of 2^-110 at rate 8 decode to −2^-108 from
 0.1's stream and to 2^-110 from 1.0's, in either build and in C.
 
 ## Truncated streams
