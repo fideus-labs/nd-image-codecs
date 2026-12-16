@@ -93,7 +93,9 @@ volume: `chunk_encode`/`chunk_decode` (ratio + throughput; `zfp-rate8`
 pins the fixed-rate 0.25 ratio by construction, `zfp-reversible` the
 lossless ratio) and `brick_bytes` — the fixed-rate random-access economy:
 the timed region decodes one `4³` brick at its computed offset and
-`bytes_out` is that brick's byte span, ~0.05 % of the chunk. The
+`bytes_out` is that brick's byte span, ~0.05 % of the chunk.
+`chunk_encode_f32_tzyx_4x16x64x64` encodes a 4D field, whose `4⁴` blocks
+ZFP codes on a path of its own. The
 zarr-python analog (`bench/py/run_nd_zfp.py`) runs `transpose → nd_zfp`
 against a stock `bytes → blosc(zstd)` float baseline on the same fixture.
 

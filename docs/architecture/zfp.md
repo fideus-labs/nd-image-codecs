@@ -51,6 +51,10 @@ metadata implies; anything else is refused as malformed.
 | Fixed-precision | `FixedPrecision(planes)` | Fixed number of bit planes retained |
 | Reversible | `Reversible` | Bit-for-bit lossless |
 
+A fixed rate is refused as an invalid argument unless a block's budget,
+`rate × 4^d` bits rounded, is one ZFP can write: at least one bit for integer
+samples, and at most 16658 (`ZFP_MAX_BITS`), about 65 bits per value in 4D.
+
 Native sample types: `f32`, `f64`, `i32`, `i64`. The chunk layer promotes
 `u8`/`i8`/`u16`/`i16` into `i32` exactly as the C library's
 `zfp_promote_*` helpers do (shift into the high-order bits, biasing

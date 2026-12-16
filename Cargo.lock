@@ -743,6 +743,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "inherent"
+version = "1.0.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bee2c455ca60511a054699102d40ce7153621cb2429558f9eaa600e4499b5984"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.3",
+]
+
+[[package]]
 name = "inventory"
 version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2455,12 +2466,13 @@ checksum = "e13c156562582aa81c60cb29407084cdb54c4164760106ab78e6c5b0858cf64e"
 
 [[package]]
 name = "zfp-rs"
-version = "0.1.1"
+version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07c1848c699b72e8c5d89f7fe45a81165cb931e260b094470d458973cd80f449"
+checksum = "33dccb5585cc9e2e82f627142258491ac103ad49d151f21ecae29c4eaccfaf49"
 dependencies = [
  "bitflags 2.13.1",
  "bytemuck",
+ "inherent",
  "libm",
 ]
 

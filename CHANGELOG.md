@@ -122,6 +122,17 @@
   TypeScript bindings only stringify the error, so for them the message is all
   that changes.
 
+### ⚡ Performance
+
+- **zfp**: bump zfp-rs to 1.0.1
+
+  `zfp-rs` 1.0 no longer writes each bit through an indirect call
+  (`&mut dyn ZfpBitStreamMutOps`), as 0.1 did. Every stream is byte-identical
+  to the one 0.1 wrote, and decodes to the same samples. One thing is refused
+  that was accepted: a fixed rate whose block budget (`rate × 4^d` bits,
+  rounded) is zero for an integer type or above 16658 bits, about 65 bits per
+  value in 4D, is now `Error::InvalidArgument`.
+
 ### 📦 Build
 
 - pin the Rust toolchain to 1.100.1

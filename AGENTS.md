@@ -161,7 +161,7 @@ implementing anything.
 | `serde` / `serde_json` | 1 | Codec-series JSON metadata |
 | `zarrs` | 0.23 | Zarr v3 codec traits + plugin registry (feature-gated) |
 | `inventory` | 0.3 | Link-time registration: zarrs codec + bench entries |
-| `zfp-rs` | 0.1 | Pure-Rust ZFP core, bit-identical to the C reference on little-endian targets (the `zfp` codec) |
+| `zfp-rs` | 1.0 | Pure-Rust ZFP core, bit-identical to the C reference on little-endian targets (the `zfp` codec) |
 | `pyo3` / `numpy` | 0.24 | Python binding, `abi3-py311` |
 | `wasm-bindgen` | 0.2 | TypeScript/WASM binding |
 | `clap` | 4 | `ndic` and `ndic-bench` CLIs |
