@@ -790,6 +790,30 @@ mod tests {
     }
 
     #[test]
+    fn truncated_stream_tail_is_zero_padded_not_overread() {
+        // A cut that ends mid-word: the tail is padded with zero bits, so
+        // `zfp-rs` 1.0 decodes it (lossily) instead of failing or panicking.
+        let shape = [8, 8];
+        let data: Vec<f32> = smooth(&shape);
+        let good = compress(&data, &shape, ZfpMode::Reversible).expect("compress");
+        let mut out = vec![0.0f32; data.len()];
+        for len in [13, good.len() / 2 + 1, good.len() - 3] {
+            assert_ne!(len % 8, 0);
+            decompress(&good[..len], &shape, ZfpMode::Reversible, &mut out).expect("padded");
+        }
+    }
+
+    #[test]
+    fn header_bound_overflow_is_invalid_argument() {
+        // 3D and 4D headers cannot encode an axis this long.
+        let data = vec![0.0f32; 70_000];
+        for shape in [[1, 1, 70_000].as_slice(), &[1, 1, 1, 70_000]] {
+            let err = compress(&data, shape, ZfpMode::Reversible);
+            assert!(matches!(err, Err(Error::InvalidArgument { .. })), "{err:?}");
+        }
+    }
+
+    #[test]
     fn shape_and_mode_violations_are_refused() {
         let data = vec![0.0f32; 16];
         assert!(compress(&data, &[], ZfpMode::Reversible).is_err());
