@@ -69,12 +69,11 @@ it still passes these rates, and the error comes from `compress`, `decompress`,
 `BrickIndex::fixed_rate` and `BrickReader::fixed_rate`. The Python and TypeScript codecs
 check only "positive and finite" themselves and report the Rust error as an exception.
 
-**Revised after the Codex review.** 0.1 wrote and read back budgets of 16659 to 32768
-bits (4D `f64` at rates 66 and 128, checked), so refusing them broke valid stored chunks.
-`ZfpMode::config` now falls back to `ZfpConfig::expert(bits, bits, 64, ZFP_MIN_EXP)`, the
-parameters 0.1 gave such a rate, for those budgets: the bytes match 0.1's and read back
-whole and by brick in both builds. Only budgets above 32768 bits, which the long mode word
-cannot record and 0.1 could not read back, and zero bits for an integer type stay refused.
+0.1 did write and read back budgets of 16659 to 32768 bits (4D `f64` at rates 66 and
+128, checked in the Codex review). The Codex pass kept them with a fallback to
+`ZfpConfig::expert`; the Claude pass removed it again: the issue asks for these rates to
+become `InvalidArgument`, such a chunk is larger than its raw samples, and the fallback
+copied a private rounding formula of `zfp-rs`.
 
 The 602 byte-identical streams above have no lossy float block below 2^-98 (`f32`) or
 2^-962 (`f64`). Such a block is a documented difference in 1.0 (its

@@ -96,11 +96,11 @@ It writes the bytes 0.1 wrote, except for a lossy float block whose largest
 magnitude is below 2^-98 (f32) or 2^-962 (f64): 0.1, like C, lost its values
 (zfp issue #119), and 1.0 keeps them. The decoder is unchanged, so existing
 chunks decode to the same samples; truncated and corrupted streams fail or
-decode exactly as before. A fixed rate whose block budget is above 1.0's
-`ZFP_MAX_BITS` keeps the expert parameters 0.1 gave it, so those chunks still
-read and write. Fixed rates whose streams 0.1 could not read back, a block
-budget (`rate × 4^d` bits, rounded) of zero for an integer type or above the
-32768 bits the header records, are now `Error::InvalidArgument`.
+decode exactly as before. Fixed rates 1.0 refuses, a block budget
+(`rate × 4^d` bits, rounded) of zero for an integer type or above 16658 bits
+(`ZFP_MAX_BITS`, more bits per value than any sample type holds), are now
+`Error::InvalidArgument`, so a chunk 0.1 wrote at a budget of 16659 to 32768
+bits no longer reads back.
 
 Add a 4D encode benchmark, `zfp/chunk_encode_f32_tzyx_4x16x64x64`: the Rust
 bench covered only 3D fields, and ZFP codes 4D blocks on a path of its own.
@@ -108,6 +108,6 @@ bench covered only 3D fields, and ZFP codes 4D blocks on a path of its own.
 Closes #57
 ```
 
-No `!`: the rates now refused never gave a stream that read back (no bits per block, or
-more than the header records). That is this stage's reading; the paragraph above
-states the change either way.
+No `!`: the only streams that read back before and are now refused have more bits per
+value than any sample type holds (a block budget of 16659 to 32768 bits), so they are
+larger than the raw chunk. The paragraph above states the change either way.

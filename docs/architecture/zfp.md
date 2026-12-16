@@ -55,8 +55,9 @@ metadata implies; anything else is refused as malformed.
 | Reversible | `Reversible` | Bit-for-bit lossless |
 
 A fixed rate is refused as an invalid argument unless a block's budget,
-`rate × 4^d` bits rounded, is one the ZFP header can record: at least one bit
-for integer samples, and at most 32768, 128 bits per value in 4D.
+`rate × 4^d` bits rounded, is one `zfp-rs` accepts: at least one bit for
+integer samples, and at most 16658 (`ZFP_MAX_BITS`), about 65 bits per value
+in 4D.
 
 Native sample types: `f32`, `f64`, `i32`, `i64`. The chunk layer promotes
 `u8`/`i8`/`u16`/`i16` into `i32` exactly as the C library's
