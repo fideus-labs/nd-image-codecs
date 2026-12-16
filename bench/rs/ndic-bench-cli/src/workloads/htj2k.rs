@@ -93,7 +93,15 @@ fn dwt53_fwd(config: &BenchConfig) -> BenchOutput {
 /// `config`, and gating it on `config.irreversible` would leave every other
 /// lane with no 9/7 record to compare against.
 fn dwt97_fwd(_config: &BenchConfig) -> BenchOutput {
-    let (w, h) = (2048usize, 2048usize);
+    dwt97_plane(2048, 2048)
+}
+
+// A single odd-width row isolates the sample split and its trailing even sample.
+fn dwt97_row(_config: &BenchConfig) -> BenchOutput {
+    dwt97_plane(4097, 1)
+}
+
+fn dwt97_plane(w: usize, h: usize) -> BenchOutput {
     #[allow(clippy::cast_precision_loss)] // 16-bit samples are exact in f32
     let plane: Vec<f32> = synthetic_plane(w, h).iter().map(|&s| s as f32).collect();
     let mut buf = plane.clone();
@@ -231,6 +239,7 @@ fn ht_decode_narrow(config: &BenchConfig) -> BenchOutput {
 }
 
 inventory::submit! { BenchEntry::new("transform", "dwt53_fwd_2048", dwt53_fwd) }
+inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_4097x1", dwt97_row) }
 inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_2048", dwt97_fwd) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_encode_1024", ht_encode) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_decode_1024", ht_decode) }
