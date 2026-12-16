@@ -69,6 +69,19 @@ it still passes these rates, and the error comes from `compress`, `decompress`,
 `BrickIndex::fixed_rate` and `BrickReader::fixed_rate`. The Python and TypeScript codecs
 check only "positive and finite" themselves and report the Rust error as an exception.
 
+**Revised after the Codex review.** 0.1 wrote and read back budgets of 16659 to 32768
+bits (4D `f64` at rates 66 and 128, checked), so refusing them broke valid stored chunks.
+`ZfpMode::config` now falls back to `ZfpConfig::expert(bits, bits, 64, ZFP_MIN_EXP)`, the
+parameters 0.1 gave such a rate, for those budgets: the bytes match 0.1's and read back
+whole and by brick in both builds. Only budgets above 32768 bits, which the long mode word
+cannot record and 0.1 could not read back, and zero bits for an integer type stay refused.
+
+The 602 byte-identical streams above have no lossy float block below 2^-98 (`f32`) or
+2^-962 (`f64`). Such a block is a documented difference in 1.0 (its
+`docs/differences-from-c.md`, zfp issue #119): 0.1 and C lose its values, 1.0 keeps
+them, so the bytes differ. Four `f32` samples of 2^-110 at rate 8 decode to −2^-108 from
+0.1's stream and to 2^-110 from 1.0's, in either build and in C.
+
 ## Truncated streams
 
 1.0's `decompress` returns `ZfpDecompressionError::Truncated` when decoding loads a word

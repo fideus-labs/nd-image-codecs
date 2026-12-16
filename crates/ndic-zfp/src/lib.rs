@@ -9,9 +9,9 @@
 //! The block transform and coder are delegated to the pure-Rust
 //! [`zfp-rs`](https://crates.io/crates/zfp-rs) crate rather than a port
 //! maintained here; `zfp-rs` produces bit-for-bit identical streams to the
-//! LLNL C reference implementation on little-endian targets and verifies
-//! that against the upstream test suite's checksums and `zfp-sys` in its
-//! own CI.
+//! LLNL C reference implementation on little-endian targets, bar the C bugs
+//! it fixes, and verifies that against the upstream test suite's checksums
+//! and `zfp-sys` in its own CI.
 //!
 //! ## Stream format
 //!
@@ -44,8 +44,8 @@
 
 use ndic_core::{Error, Result};
 use zfp_rs::{
-    ZfpBitStream, ZfpConfig, ZfpDimensionality, ZfpField, ZfpFieldMut, ZfpHeaderMask,
-    ZfpScalarType, ZfpStreamAlignment,
+    ZFP_MAX_BITS, ZFP_MAX_PREC, ZFP_MIN_EXP, ZfpBitStream, ZfpConfig, ZfpDimensionality, ZfpField,
+    ZfpFieldMut, ZfpHeaderMask, ZfpScalarType, ZfpStreamAlignment,
 };
 
 mod chunk;
@@ -109,12 +109,13 @@ impl ZfpMode {
     /// The `zfp-rs` expert-parameter configuration for this mode.
     ///
     /// # Errors
-    /// [`Error::InvalidArgument`] for a rate whose per-block bit budget
-    /// `zfp-rs` refuses: none at all for an integer type, or too many.
+    /// [`Error::InvalidArgument`] for a rate whose per-block bit budget is
+    /// none at all for an integer type, or more than the header records.
     fn config(self, scalar: ZfpScalarType, dims: ZfpDimensionality) -> Result<ZfpConfig> {
         Ok(match self {
             Self::FixedRate(rate) => {
                 ZfpConfig::fixed_rate(rate, scalar, dims, ZfpStreamAlignment::Unaligned)
+                    .or_else(|e| above_max_bits(rate, dims).ok_or(e))
                     .map_err(|e| invalid(format!("nd_zfp: {e}: {rate}")))?
             }
             Self::FixedAccuracy(tol) => ZfpConfig::fixed_accuracy(tol),
@@ -122,6 +123,21 @@ impl ZfpMode {
             Self::Reversible => ZfpConfig::reversible(),
         })
     }
+}
+
+/// The configuration `zfp-rs` 0.1, like C's `zfp_stream_set_rate`, gave a
+/// fixed rate whose block budget is above `ZFP_MAX_BITS`, which 1.0's
+/// `fixed_rate` refuses, so streams 0.1 wrote at such a rate still read and
+/// write byte for byte. `None` above 2^15 bits, the most the long header mode
+/// word records.
+fn above_max_bits(rate: f64, dims: ZfpDimensionality) -> Option<ZfpConfig> {
+    let bits = (f64::from(4u32.pow(u32::from(dims))) * rate + 0.5).floor();
+    if !(f64::from(ZFP_MAX_BITS + 1)..=32768.0).contains(&bits) {
+        return None;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // range checked above
+    let bits = bits as u32;
+    ZfpConfig::expert(bits, bits, ZFP_MAX_PREC, ZFP_MIN_EXP).ok()
 }
 
 /// The four scalar types ZFP codes natively.
@@ -804,6 +820,25 @@ mod tests {
     }
 
     #[test]
+    fn budget_above_zfp_max_bits_keeps_the_0_1_stream() {
+        // 66 bits a value in 4D is 16896 bits a block, above `ZFP_MAX_BITS`:
+        // the bytes are the ones `zfp-rs` 0.1 wrote, and they read back whole
+        // and by brick.
+        let shape = [4, 4, 4, 4];
+        let data: Vec<f64> = (0..256).map(f64::from).collect();
+        let stream = compress(&data, &shape, ZfpMode::FixedRate(66.0)).expect("compress");
+        let fnv = stream.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        assert_eq!((stream.len(), fnv), (2136, 0x072f_3fbe_6bd3_425d));
+        let mut out = vec![0.0f64; data.len()];
+        decompress(&stream, &shape, ZfpMode::FixedRate(66.0), &mut out).expect("decompress");
+        assert_eq!(out, data);
+        let (brick, _) = decompress_brick::<f64>(&stream, &shape, 66.0, &[0; 4]).expect("brick");
+        assert_eq!(brick, data);
+    }
+
+    #[test]
     fn header_bound_overflow_is_invalid_argument() {
         // 3D and 4D headers cannot encode an axis this long.
         let data = vec![0.0f32; 70_000];
@@ -822,8 +857,8 @@ mod tests {
         assert!(compress(&data, &[4, 5], ZfpMode::Reversible).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedRate(0.0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedRate(f64::NAN)).is_err());
-        // Rates `zfp-rs` refuses for their block budget: above its limit, and
-        // no bits at all for an integer type. Errors, never panics.
+        // Rates refused for their block budget: more than the header records,
+        // and no bits at all for an integer type. Errors, never panics.
         for refused in [
             compress(&data, &[4, 4], ZfpMode::FixedRate(1e6)),
             compress(&[0i32; 16], &[4, 4], ZfpMode::FixedRate(0.01)),

@@ -127,11 +127,14 @@
 - **zfp**: bump zfp-rs to 1.0.1
 
   `zfp-rs` 1.0 no longer writes each bit through an indirect call
-  (`&mut dyn ZfpBitStreamMutOps`), as 0.1 did. Every stream is byte-identical
-  to the one 0.1 wrote, and decodes to the same samples. One thing is refused
-  that was accepted: a fixed rate whose block budget (`rate × 4^d` bits,
-  rounded) is zero for an integer type or above 16658 bits, about 65 bits per
-  value in 4D, is now `Error::InvalidArgument`.
+  (`&mut dyn ZfpBitStreamMutOps`), as 0.1 did. It writes the bytes 0.1 wrote,
+  except for a lossy float block whose largest magnitude is below 2^-98
+  (`f32`) or 2^-962 (`f64`): 0.1, like the C library, lost its values (zfp
+  issue #119), and 1.0 keeps them. The decoder is unchanged, so existing
+  chunks decode to the same samples. Fixed rates whose streams 0.1 could not
+  read back, a block budget (`rate × 4^d` bits, rounded) of zero for an
+  integer type or above the 32768 bits the header records, are now
+  `Error::InvalidArgument`.
 
 ### 📦 Build
 
