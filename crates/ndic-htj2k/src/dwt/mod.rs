@@ -345,13 +345,13 @@ fn ana_97_1d(x: &[f32], low: &mut [f32], high: &mut [f32]) {
         low[0] = x[0];
         return;
     }
-    let nl = n.div_ceil(2);
-    let nh = n / 2;
-    for i in 0..nl {
-        low[i] = x[2 * i];
+    let (pairs, tail) = x.as_chunks::<2>();
+    for ((l, h), &[even, odd]) in low.iter_mut().zip(high.iter_mut()).zip(pairs) {
+        *l = even;
+        *h = odd;
     }
-    for i in 0..nh {
-        high[i] = x[2 * i + 1];
+    if let [last] = tail {
+        low[pairs.len()] = *last;
     }
     lift_97(low, high, n, ALPHA, true);
     lift_97(low, high, n, BETA, false);
@@ -539,6 +539,19 @@ mod tests {
         inverse_97(&mut p, 40, 24, 3).unwrap();
         for (i, (&want, &got)) in plane.iter().zip(p.iter()).enumerate() {
             assert!((want - got).abs() < 1e-2, "sample {i}: {want} vs {got}");
+        }
+    }
+
+    #[test]
+    fn dwt97_roundtrips_odd_rows_and_columns() {
+        for (w, h) in [(7, 1), (1, 7), (7, 5)] {
+            let plane: Vec<_> = (0..w * h).map(|i| i as f32 - 10.0).collect();
+            let mut p = plane.clone();
+            forward_97(&mut p, w, h, 3).unwrap();
+            inverse_97(&mut p, w, h, 3).unwrap();
+            for (&want, &got) in plane.iter().zip(&p) {
+                assert!((want - got).abs() < 1e-2);
+            }
         }
     }
 
