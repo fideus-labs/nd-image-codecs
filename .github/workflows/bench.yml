@@ -1,4 +1,6 @@
 name: Bench
+# The name is what `Bench comment` (bench-comment.yml) listens for: rename one,
+# rename the other, or the report silently stops being posted.
 
 # The base branch and this pull request, benchmarked in turn on the one runner
 # this job was given (scripts/bench-ab.sh), then compared.
@@ -59,12 +61,12 @@ jobs:
     if: needs.scope.outputs.changed == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    # The sticky-comment step needs to write PR comments; everything else is
-    # read-only. (Fork PRs still get a read-only token: the comment step is
-    # best-effort there.)
+    # Read-only, and it could be nothing else: a pull request from a fork gets
+    # a read-only token whatever this block asks for. The job leaves its report
+    # as an artifact, and `Bench comment` (bench-comment.yml), which runs in
+    # this repository and executes none of the pull request's code, posts it.
     permissions:
       contents: read
-      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,30 +106,27 @@ jobs:
             "The job ended before the run had a report: it was cancelled, it timed out, or a step before it failed. Its error is in the log of [the run that wrote this]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)." \
             > bench-report.md
 
-      # Nothing cancels the run of an older push when a newer one arrives, and
-      # the comment is one comment, so the run that posts last wins: an older
-      # run that ends later, or a cancelled one with the notice above, would
-      # put its report over the newer run's. Only a run of the pull request's
-      # current head posts. When the head cannot be read, the run posts, as
-      # it did before this check.
-      - name: Is this run's commit still the head of the pull request?
-        id: head
+      # On the run's page too, where it can be read before the comment is
+      # posted, or when it is not (a run that is no longer the head).
+      - name: Report in the job summary
+        if: always()
+        run: cat bench-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      # What `Bench comment` posts, and where. The number is only a claim:
+      # that workflow posts only if the pull request's head is this run's
+      # commit, which it reads from the event and not from here.
+      - name: Record the pull request
         if: always()
         env:
-          GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
-          RUN_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if ! head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha); then
-            echo "::warning::Could not read the head of the pull request; posting the report."
-          elif [[ "$head" != "$RUN_HEAD" ]]; then
-            echo "The pull request is at $head, not $RUN_HEAD: the report is left to its run."
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-          fi
+        run: echo "$PR" > pr-number
 
-      - name: Sticky PR comment with the report
-        if: always() && steps.head.outputs.stale != 'true'
-        uses: marocchino/sticky-pull-request-comment@v2
+      - name: Upload the report for the comment
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          header: bench-report
-          path: bench-report.md
+          name: bench-report
+          path: |
+            bench-report.md
+            pr-number
+          retention-days: 7

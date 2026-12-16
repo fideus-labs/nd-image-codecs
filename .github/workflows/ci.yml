@@ -47,19 +47,20 @@ jobs:
           ./actionlint -color
 
       # actionlint checks that a workflow is *valid*; zizmor checks that it is
-      # not exploitable. Scoped to release.yml on purpose: that is the only
-      # workflow here that can publish to a registry or write to the
-      # repository, and so the only one whose security properties are worth a
-      # gate. Pointing zizmor at the whole directory would demand hash-pinning
-      # every action in every workflow — a reasonable thing to want, but a
-      # separate decision from shipping the release pipeline.
+      # not exploitable. Scoped on purpose to the workflows that can publish
+      # to a registry or write to the repository: release.yml, and
+      # bench-comment.yml, which comments on pull requests from forks. Those
+      # are the ones whose security properties are worth a gate. Pointing
+      # zizmor at the whole directory would demand hash-pinning every action
+      # in every workflow — a reasonable thing to want, but a separate
+      # decision.
       #
-      # Offline mode (the default) keeps this deterministic and tokenless. Two
-      # findings are waived inline in release.yml, each with its reason.
-      - name: Audit the release workflow
+      # Offline mode (the default) keeps this deterministic and tokenless.
+      # The findings waived inline each carry their reason.
+      - name: Audit the workflows that can write
         run: |
           pipx install zizmor==1.29.0
-          zizmor --persona=regular .github/workflows/release.yml
+          zizmor --persona=regular .github/workflows/release.yml .github/workflows/bench-comment.yml
 
   # .fabro/workflows/ is generated: fidfab's workflows and components (the
   # subtree at fidfab/), this repository's benchmark stage, and one patch

@@ -190,9 +190,15 @@ catches consistent slowdowns of about 15 % and up, and says nothing false about 
 
 - **On every pull request**: the `Bench` workflow
   ([`bench.yml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/.github/workflows/bench.yml))
-  runs the script in one job on one runner and posts the report as a sticky comment. A
-  first job asks the script whether a benchmarked path changed (`--changed`) and skips the
-  rest when none did.
+  runs the script in one job on one runner, writes the report to the job summary and
+  leaves it as an artifact. A first job asks the script whether a benchmarked path
+  changed (`--changed`) and skips the rest when none did. A second workflow,
+  `Bench comment`
+  ([`bench-comment.yml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/.github/workflows/bench-comment.yml)),
+  posts the artifact as a sticky comment when the run completes. The split exists
+  because a pull request from a fork gets a read-only token, so `Bench` cannot comment on
+  it. `Bench comment` runs in this repository from the default branch's copy of the
+  file, and it executes none of the pull request's code.
 - **In a Fabro workflow run**: the benchmark stage runs it in the sandbox before the
   reviews, and hands a regression to an agent ([fidfab](./fidfab.md)).
 - **By hand**, before quoting any speed-up or slowdown.
@@ -218,9 +224,11 @@ that all say `ok` bury the one that does not. From the top:
   job then writes the same heading in its place, as it does when a step before the
   script failed. A run whose commit is no longer the head of the pull request posts
   nothing: runs of successive pushes overlap, and the last to post would win, so an
-  older run could put its report, or that heading, over the newer run's. A run that
-  cannot read the head posts anyway, as every run did before the check, so then an
-  older run can still post over a newer one.
+  older run could put its report, or that heading, over the newer run's. The same
+  check keeps the comment on its own pull request: the number in the artifact was
+  written by the pull request's code, so it is trusted only when that pull request's
+  head is the commit the run measured. A run whose head cannot be read posts nothing,
+  and its report stays in the job summary.
 - **A chart of the change in median time**, faster at the top.
 - **A table of the rows that did not pass**, with the columns of the full table. It is
   absent when everything passed. As in the full table, the change reads `new` when the
