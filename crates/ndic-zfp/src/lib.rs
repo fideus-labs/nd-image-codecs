@@ -822,15 +822,23 @@ mod tests {
         assert!(compress(&data, &[4, 5], ZfpMode::Reversible).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedRate(0.0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedRate(f64::NAN)).is_err());
-        // Rates refused for their block budget: more than the header records,
-        // and no bits at all for an integer type. Errors, never panics.
+        // Rates refused for their block budget: one bit over `ZFP_MAX_BITS`
+        // (16658) in a 4D block, which 0.1 accepted, and no bits at all for
+        // an integer type. Errors, never panics.
+        let block = [4, 4, 4, 4];
+        let (max, over) = (16658.0 / 256.0, 16659.0 / 256.0);
+        let at_max = compress(&[1.5f64; 256], &block, ZfpMode::FixedRate(max)).expect("max");
+        let mut out = vec![0.0f64; 256];
+        decompress(&at_max, &block, ZfpMode::FixedRate(max), &mut out).expect("max");
+        assert!(BrickIndex::fixed_rate(&block, ZfpScalarKind::F64, max).is_ok());
         for refused in [
-            compress(&data, &[4, 4], ZfpMode::FixedRate(1e6)),
+            compress(&[1.5f64; 256], &block, ZfpMode::FixedRate(over)),
+            decompress(&at_max, &block, ZfpMode::FixedRate(over), &mut out).map(|()| vec![]),
+            BrickIndex::fixed_rate(&block, ZfpScalarKind::F64, over).map(|_| vec![]),
             compress(&[0i32; 16], &[4, 4], ZfpMode::FixedRate(0.01)),
         ] {
             assert!(matches!(refused, Err(Error::InvalidArgument { .. })));
         }
-        assert!(BrickIndex::fixed_rate(&[4, 4], ZfpScalarKind::F32, 1e6).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedAccuracy(-1.0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedPrecision(0)).is_err());
         assert!(compress(&data, &[4, 4], ZfpMode::FixedPrecision(65)).is_err());

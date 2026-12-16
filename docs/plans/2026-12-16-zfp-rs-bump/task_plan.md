@@ -53,7 +53,7 @@ progress.md, "Not run".
 | # | Criterion | Met |
 | --- | --- | --- |
 | A1 | The workspace depends on `zfp-rs` 1.0.1; `ndic-zfp` is its only dependant | Yes. `Cargo.toml`, `Cargo.lock`; `zfp_rs` is imported in `crates/ndic-zfp/src/lib.rs` alone |
-| A2 | `ndic-zfp` compiles against 1.0 with no public API change of its own | Yes. Only private functions changed signature (`ZfpMode::config`, `field_of`, `field_mut_of`) |
+| A2 | `ndic-zfp` compiles against 1.0 with no public API change of its own | No. Only private functions changed signature (`ZfpMode::config`, `field_of`, `field_mut_of`), but `ZfpElement`'s supertrait is `zfp_rs::ZfpScalar`, whose `scalar_type()` 1.0 replaced with `SCALAR_TYPE`: `T::scalar_type()` on a `T: ZfpElement` no longer compiles. Recorded as a breaking change in `CHANGELOG.md` and the proposed commit message |
 | A3 | No `zfp-rs` error reaches a caller as a panic; a rate 1.0 rejects is `Error::InvalidArgument` | Yes. `shape_and_mode_violations_are_refused` pins both kinds of refused rate; 190 refused configurations in the old-versus-new comparison, none a panic |
 | A4 | Truncated streams fail with an error, as before | Yes, as before, which is not always an error: 794 812 decodes of truncated, corrupted and padded streams have the same outcome in both builds. A variable-rate stream cut after its header still decodes, its missing tail read as zeros (findings.md, "Truncated streams") |
 | A5 | Every committed ZFP stream checksum and the `zfp_zarrs` tests pass without a fixture change | Yes. No file under `fixtures/` changed |

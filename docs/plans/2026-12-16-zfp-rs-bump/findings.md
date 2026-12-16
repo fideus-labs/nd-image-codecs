@@ -31,7 +31,10 @@
 | `from_buffer`, `into_vec` | `from_words`, `into_bytes` (a `Result`) | renamed |
 
 `read_header`, `decompress`, `seek_read`, `mode_bits`, `max_bits` and the `ZfpHeader`
-fields are unchanged. `ndic-zfp`'s own public API is unchanged.
+fields are unchanged. `ndic-zfp`'s own items are unchanged, but its public `ZfpElement`
+has `zfp_rs::ZfpScalar` as its supertrait, and 1.0 replaced that trait's `scalar_type()`
+with the constant `SCALAR_TYPE`. Generic code calling `T::scalar_type()` on a
+`T: ZfpElement` no longer compiles, so the bump is a breaking change.
 
 ## Byte identity and decode behaviour (checked against the old build)
 

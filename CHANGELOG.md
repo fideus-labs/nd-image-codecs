@@ -122,6 +122,15 @@
   TypeScript bindings only stringify the error, so for them the message is all
   that changes.
 
+- **zfp**: `ZfpElement`'s supertrait is now `zfp-rs` 1.0's `ZfpScalar`
+
+  1.0 replaced that trait's `scalar_type()` with the constant `SCALAR_TYPE`, so
+  generic code calling `T::scalar_type()` on a `T: ndic_zfp::ZfpElement` no
+  longer compiles. Migration: `T::kind()` gives this crate's `ZfpScalarKind`,
+  and `T::SCALAR_TYPE` gives `zfp-rs`'s `ZfpScalarType`, whose variants 1.0
+  renamed (`Float` is now `F32`). A chunk 0.1 wrote at a fixed rate whose
+  block budget is 16659 to 32768 bits no longer reads back (see below).
+
 ### ⚡ Performance
 
 - **zfp**: bump zfp-rs to 1.0.1

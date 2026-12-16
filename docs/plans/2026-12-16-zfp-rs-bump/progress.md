@@ -84,7 +84,7 @@ leaves its `node ./server.js` running: the three this stage left were stopped.
 ### Proposed commit message
 
 ```text
-perf(zfp): bump zfp-rs to 1.0.1
+perf(zfp)!: bump zfp-rs to 1.0.1
 
 zfp-rs 1.0 no longer writes each bit through an indirect call
 (`&mut dyn ZfpBitStreamMutOps`), as 0.1 did. Port `ndic-zfp` to its API:
@@ -106,8 +106,17 @@ Add a 4D encode benchmark, `zfp/chunk_encode_f32_tzyx_4x16x64x64`: the Rust
 bench covered only 3D fields, and ZFP codes 4D blocks on a path of its own.
 
 Closes #57
+
+BREAKING CHANGE: `ndic_zfp::ZfpElement`'s supertrait is now zfp-rs 1.0's
+`ZfpScalar`, which replaced `scalar_type()` with the constant
+`SCALAR_TYPE`, so generic code calling `T::scalar_type()` on a
+`T: ZfpElement` no longer compiles. Migration: `T::kind()` for this
+crate's `ZfpScalarKind`, or `T::SCALAR_TYPE` for zfp-rs's `ZfpScalarType`,
+whose variants 1.0 renamed. A chunk 0.1 wrote at a block budget of 16659
+to 32768 bits no longer reads back.
 ```
 
-No `!`: the only streams that read back before and are now refused have more bits per
-value than any sample type holds (a block budget of 16659 to 32768 bits), so they are
-larger than the raw chunk. The paragraph above states the change either way.
+The `!` and the footer are there because `ZfpElement` has `zfp_rs::ZfpScalar` as its
+supertrait, so 1.0's change to that trait changes `ndic-zfp`'s public API. Review pass 2
+checked it: a generic caller of `T::scalar_type()` compiles against `7805d80` and fails
+with E0599 here, and `T::kind()` and `T::SCALAR_TYPE` compile here.
