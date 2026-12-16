@@ -246,13 +246,16 @@ fn encode_with(
     cx_val.clear();
     cx_val.resize(cols + 4, 0);
 
+    // Give both slices the same bound so one column check covers both buffers.
+    let e_val = &mut e_val[..cols + 4];
+    let cx_val = &mut cx_val[..cols + 4];
+
     // ---- initial row of quads (kappa = 1) -----------------------------
     let mut c_q0: u32 = 0;
-    let mut lep = 0usize; // cursor into e_val
-    let mut lcxp = 0usize; // cursor into cx_val
     let rows = quad_rows(buf, stride, width, height, 0);
     let mut x = 0usize;
     while x < width {
+        let col = x / 2;
         // Both quads load up front, so the second's loads overlap the first's coding. A missing
         // second quad loads as insignificant.
         let q0 = Quad::load(rows, x, p);
@@ -262,12 +265,10 @@ fn encode_with(
         let mut u_q1 = 0;
         let eps0 = q0.eps(u_q0);
 
-        e_val[lep] = e_val[lep].max(to_u8(q0.e_q[1]));
-        lep += 1;
-        e_val[lep] = to_u8(q0.e_q[3]);
-        cx_val[lcxp] |= to_u8((q0.rho & 2) >> 1);
-        lcxp += 1;
-        cx_val[lcxp] = to_u8((q0.rho & 8) >> 3);
+        e_val[col] = e_val[col].max(to_u8(q0.e_q[1]));
+        e_val[col + 1] = to_u8(q0.e_q[3]);
+        cx_val[col] |= to_u8((q0.rho & 2) >> 1);
+        cx_val[col + 1] = to_u8((q0.rho & 8) >> 3);
 
         let tuple0 = u32::from(ENC_VLC_TBL0[((c_q0 << 8) + (q0.rho << 4) + eps0) as usize]);
         vlc.merge(u64::from(tuple0 >> 8), (tuple0 >> 4) & 7);
@@ -281,13 +282,12 @@ fn encode_with(
             let uq1 = q1.e_qmax.max(1); // kappa = 1
             u_q1 = uq1 - 1;
             let eps1 = q1.eps(u_q1);
+            let col = col + 1;
 
-            e_val[lep] = e_val[lep].max(to_u8(q1.e_q[1]));
-            lep += 1;
-            e_val[lep] = to_u8(q1.e_q[3]);
-            cx_val[lcxp] |= to_u8((q1.rho & 2) >> 1);
-            lcxp += 1;
-            cx_val[lcxp] = to_u8((q1.rho & 8) >> 3);
+            e_val[col] = e_val[col].max(to_u8(q1.e_q[1]));
+            e_val[col + 1] = to_u8(q1.e_q[3]);
+            cx_val[col] |= to_u8((q1.rho & 2) >> 1);
+            cx_val[col + 1] = to_u8((q1.rho & 8) >> 3);
 
             let tuple1 = u32::from(ENC_VLC_TBL0[((c_q1 << 8) + (q1.rho << 4) + eps1) as usize]);
             vlc.merge(u64::from(tuple1 >> 8), (tuple1 >> 4) & 7);
@@ -325,21 +325,20 @@ fn encode_with(
 
         x += 4;
     }
-    e_val[lep + 1] = 0;
+    e_val[cols + 1] = 0;
 
     // ---- non-initial rows of quads ------------------------------------
     let mut y = 2usize;
     while y < height {
-        lep = 0;
         let mut max_e = i32::from(e_val[0].max(e_val[1])) - 1;
         e_val[0] = 0;
-        lcxp = 0;
         c_q0 = u32::from(cx_val[0]) + (u32::from(cx_val[1]) << 2);
         cx_val[0] = 0;
 
         let rows = quad_rows(buf, stride, width, height, y);
         let mut x = 0usize;
         while x < width {
+            let col = x / 2;
             // Both quads load up front, so the second's loads overlap the first's coding. A
             // missing second quad loads as insignificant.
             let q0 = Quad::load(rows, x, p);
@@ -354,14 +353,12 @@ fn encode_with(
             let mut u_q1 = 0;
             let eps0 = q0.eps(u_q0);
 
-            e_val[lep] = e_val[lep].max(to_u8(q0.e_q[1]));
-            lep += 1;
-            max_e = i32::from(e_val[lep].max(e_val[lep + 1])) - 1;
-            e_val[lep] = to_u8(q0.e_q[3]);
-            cx_val[lcxp] |= to_u8((q0.rho & 2) >> 1);
-            lcxp += 1;
-            let mut c_q1 = u32::from(cx_val[lcxp]) + (u32::from(cx_val[lcxp + 1]) << 2);
-            cx_val[lcxp] = to_u8((q0.rho & 8) >> 3);
+            e_val[col] = e_val[col].max(to_u8(q0.e_q[1]));
+            max_e = i32::from(e_val[col + 1].max(e_val[col + 2])) - 1;
+            e_val[col + 1] = to_u8(q0.e_q[3]);
+            cx_val[col] |= to_u8((q0.rho & 2) >> 1);
+            let mut c_q1 = u32::from(cx_val[col + 1]) + (u32::from(cx_val[col + 2]) << 2);
+            cx_val[col + 1] = to_u8((q0.rho & 8) >> 3);
 
             let tuple0 = u32::from(ENC_VLC_TBL1[((c_q0 << 8) + (q0.rho << 4) + eps0) as usize]);
             vlc.merge(u64::from(tuple0 >> 8), (tuple0 >> 4) & 7);
@@ -380,15 +377,14 @@ fn encode_with(
                 let uq1 = q1.e_qmax.max(kappa);
                 u_q1 = uq1 - kappa;
                 let eps1 = q1.eps(u_q1);
+                let col = col + 1;
 
-                e_val[lep] = e_val[lep].max(to_u8(q1.e_q[1]));
-                lep += 1;
-                max_e = i32::from(e_val[lep].max(e_val[lep + 1])) - 1;
-                e_val[lep] = to_u8(q1.e_q[3]);
-                cx_val[lcxp] |= to_u8((q1.rho & 2) >> 1);
-                lcxp += 1;
-                c_q0 = u32::from(cx_val[lcxp]) + (u32::from(cx_val[lcxp + 1]) << 2);
-                cx_val[lcxp] = to_u8((q1.rho & 8) >> 3);
+                e_val[col] = e_val[col].max(to_u8(q1.e_q[1]));
+                max_e = i32::from(e_val[col + 1].max(e_val[col + 2])) - 1;
+                e_val[col + 1] = to_u8(q1.e_q[3]);
+                cx_val[col] |= to_u8((q1.rho & 2) >> 1);
+                c_q0 = u32::from(cx_val[col + 1]) + (u32::from(cx_val[col + 2]) << 2);
+                cx_val[col + 1] = to_u8((q1.rho & 8) >> 3);
 
                 let tuple1 = u32::from(ENC_VLC_TBL1[((c_q1 << 8) + (q1.rho << 4) + eps1) as usize]);
                 vlc.merge(u64::from(tuple1 >> 8), (tuple1 >> 4) & 7);
