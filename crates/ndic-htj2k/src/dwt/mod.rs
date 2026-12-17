@@ -155,31 +155,45 @@ const DELTA: f32 = 0.443_506_85;
 /// The multiply-accumulate stays on IEEE-strict `+` / `*`. Rust 1.98's
 /// `f32::algebraic_mul` / `algebraic_add` were measured here and reverted —
 /// see the module header for the numbers and the reason.
-fn lift_97(low: &mut [f32], high: &mut [f32], n: usize, coeff: f32, high_from_low: bool) {
-    let nl = n.div_ceil(2);
-    let nh = n / 2;
-    // The mirrored boundary samples are peeled off, as in `ana_53`, so the interiors carry no
-    // clamps.
-    let (low, high) = (&mut low[..nl], &mut high[..nh]);
-    if high_from_low {
-        // high[i] += coeff * (low[i] + low[i+1]) with symmetric extension. Only an even-length
-        // signal's last high sample lacks `low[i+1]`, and it mirrors `low[nh - 1]`.
-        for i in 0..nl - 1 {
-            high[i] += coeff * (low[i] + low[i + 1]);
+#[inline]
+fn lift_97(low: &mut [f32], high: &mut [f32], stride: usize, coeff: f32, high_from_low: bool) {
+    // A sample spans one value on a row or one value per column in a strip.
+    // Peel the mirrored samples so the interior stays contiguous across columns.
+    let add = |out: &mut [f32], left: &[f32], right: &[f32]| {
+        for ((v, &l), &r) in out.iter_mut().zip(left).zip(right) {
+            *v += coeff * (l + r);
         }
+    };
+    let nl = low.len();
+    let nh = high.len();
+    if high_from_low {
+        add(&mut high[..nl - stride], low, &low[stride..]);
         if nh == nl {
-            high[nh - 1] += coeff * (low[nh - 1] + low[nh - 1]);
+            let last = &low[nl - stride..];
+            add(&mut high[nh - stride..], last, last);
         }
     } else {
-        // low[i] += coeff * (high[i-1] + high[i]) with symmetric extension. The first mirrors
-        // `high[0]`, and an odd-length signal's last mirrors `high[nh - 1]`.
-        low[0] += coeff * (high[0] + high[0]);
-        for i in 1..nh {
-            low[i] += coeff * (high[i - 1] + high[i]);
-        }
+        add(&mut low[..stride], high, high);
+        add(&mut low[stride..nh], high, &high[stride..]);
         if nl > nh {
-            low[nh] += coeff * (high[nh - 1] + high[nh - 1]);
+            let last = &high[nh - stride..];
+            add(&mut low[nh..], last, last);
         }
+    }
+}
+
+#[inline]
+fn steps_97(low: &mut [f32], high: &mut [f32], stride: usize, inverse: bool) {
+    if inverse {
+        lift_97(low, high, stride, -DELTA, false);
+        lift_97(low, high, stride, -GAMMA, true);
+        lift_97(low, high, stride, -BETA, false);
+        lift_97(low, high, stride, -ALPHA, true);
+    } else {
+        lift_97(low, high, stride, ALPHA, true);
+        lift_97(low, high, stride, BETA, false);
+        lift_97(low, high, stride, GAMMA, true);
+        lift_97(low, high, stride, DELTA, false);
     }
 }
 
@@ -254,42 +268,60 @@ pub fn inverse_53(plane: &mut [i32], width: usize, height: usize, levels: u8) ->
     Ok(())
 }
 
+/// Pack adjacent columns together so each row contributes up to one 64-byte run.
+const STRIP: usize = 16;
+
+/// The vertical pass packs directly into low and high bands. The row stride
+/// stays at the original plane width as the active region shrinks.
+fn columns_97(
+    plane: &mut [f32],
+    width: usize,
+    w: usize,
+    h: usize,
+    scratch: &mut [f32],
+    inverse: bool,
+) {
+    let nl = h.div_ceil(2);
+    for x in (0..w).step_by(STRIP) {
+        let lanes = STRIP.min(w - x);
+        let strip = &mut scratch[..h * lanes];
+        // Row y of the signal belongs to row y/2 of its even or odd band.
+        let band = |y: usize| y / 2 + (y % 2) * nl;
+        for y in 0..h {
+            let src = y * width + x;
+            let dst = if inverse { y } else { band(y) } * lanes;
+            strip[dst..dst + lanes].copy_from_slice(&plane[src..src + lanes]);
+        }
+        let (low, high) = strip.split_at_mut(nl * lanes);
+        steps_97(low, high, lanes, inverse);
+        for y in 0..h {
+            let src = if inverse { band(y) } else { y } * lanes;
+            let dst = y * width + x;
+            plane[dst..dst + lanes].copy_from_slice(&strip[src..src + lanes]);
+        }
+    }
+}
+
 /// Applies `levels` 9/7 decompositions in place over an `f32` plane.
 ///
 /// # Errors
 /// [`Error::InvalidArgument`] on geometry mismatch.
 pub fn forward_97(plane: &mut [f32], width: usize, height: usize, levels: u8) -> Result<()> {
     check_geometry(plane.len(), width, height)?;
-    let mut col = vec![0f32; width.max(height)];
-    let mut low = vec![0f32; width.max(height).div_ceil(2)];
-    let mut high = vec![0f32; width.max(height) / 2 + 1];
+    let mut scratch = vec![0f32; width.max(height * width.min(STRIP))];
     for l in 0..levels {
         let (w, h) = level_dims(width, height, l);
         if w == 1 && h == 1 {
             break;
         }
         if h > 1 {
-            for x in 0..w {
-                for y in 0..h {
-                    col[y] = plane[y * width + x];
-                }
-                ana_97_1d(&col[..h], &mut low, &mut high);
-                let nl = h.div_ceil(2);
-                for y in 0..nl {
-                    plane[y * width + x] = low[y];
-                }
-                for y in 0..h / 2 {
-                    plane[(nl + y) * width + x] = high[y];
-                }
-            }
+            columns_97(plane, width, w, h, &mut scratch, false);
         }
         if w > 1 {
-            for y in 0..h {
-                col[..w].copy_from_slice(&plane[y * width..y * width + w]);
-                ana_97_1d(&col[..w], &mut low, &mut high);
-                let nl = w.div_ceil(2);
-                plane[y * width..y * width + nl].copy_from_slice(&low[..nl]);
-                plane[y * width + nl..y * width + w].copy_from_slice(&high[..w / 2]);
+            for row in plane.chunks_exact_mut(width).take(h) {
+                let (low, high) = scratch[..w].split_at_mut(w.div_ceil(2));
+                ana_97_1d(&row[..w], low, high);
+                row[..w].copy_from_slice(&scratch[..w]);
             }
         }
     }
@@ -302,37 +334,18 @@ pub fn forward_97(plane: &mut [f32], width: usize, height: usize, levels: u8) ->
 /// [`Error::InvalidArgument`] on geometry mismatch.
 pub fn inverse_97(plane: &mut [f32], width: usize, height: usize, levels: u8) -> Result<()> {
     check_geometry(plane.len(), width, height)?;
-    let mut sig = vec![0f32; width.max(height)];
-    let mut low = vec![0f32; width.max(height).div_ceil(2)];
-    let mut high = vec![0f32; width.max(height) / 2 + 1];
+    let mut scratch = vec![0f32; width.max(height * width.min(STRIP))];
     for l in (0..levels).rev() {
         let (w, h) = level_dims(width, height, l);
-        if w == 1 && h == 1 {
-            continue;
-        }
         if w > 1 {
-            for y in 0..h {
-                let nl = w.div_ceil(2);
-                low[..nl].copy_from_slice(&plane[y * width..y * width + nl]);
-                high[..w / 2].copy_from_slice(&plane[y * width + nl..y * width + w]);
-                syn_97_1d(&mut sig[..w], &mut low, &mut high);
-                plane[y * width..y * width + w].copy_from_slice(&sig[..w]);
+            for row in plane.chunks_exact_mut(width).take(h) {
+                scratch[..w].copy_from_slice(&row[..w]);
+                let (low, high) = scratch[..w].split_at_mut(w.div_ceil(2));
+                syn_97_1d(&mut row[..w], low, high);
             }
         }
         if h > 1 {
-            for x in 0..w {
-                let nl = h.div_ceil(2);
-                for y in 0..nl {
-                    low[y] = plane[y * width + x];
-                }
-                for y in 0..h / 2 {
-                    high[y] = plane[(nl + y) * width + x];
-                }
-                syn_97_1d(&mut sig[..h], &mut low, &mut high);
-                for y in 0..h {
-                    plane[y * width + x] = sig[y];
-                }
-            }
+            columns_97(plane, width, w, h, &mut scratch, true);
         }
     }
     Ok(())
@@ -353,10 +366,7 @@ fn ana_97_1d(x: &[f32], low: &mut [f32], high: &mut [f32]) {
     if let [last] = tail {
         low[pairs.len()] = *last;
     }
-    lift_97(low, high, n, ALPHA, true);
-    lift_97(low, high, n, BETA, false);
-    lift_97(low, high, n, GAMMA, true);
-    lift_97(low, high, n, DELTA, false);
+    steps_97(low, high, 1, false);
 }
 
 /// 1D 9/7 synthesis: undo the four lifting steps then interleave.
@@ -366,17 +376,13 @@ fn syn_97_1d(x: &mut [f32], low: &mut [f32], high: &mut [f32]) {
         x[0] = low[0];
         return;
     }
-    let nl = n.div_ceil(2);
-    let nh = n / 2;
-    lift_97(low, high, n, -DELTA, false);
-    lift_97(low, high, n, -GAMMA, true);
-    lift_97(low, high, n, -BETA, false);
-    lift_97(low, high, n, -ALPHA, true);
-    for i in 0..nl {
-        x[2 * i] = low[i];
+    steps_97(low, high, 1, true);
+    let (pairs, tail) = x.as_chunks_mut::<2>();
+    for ((pair, &even), &odd) in pairs.iter_mut().zip(low.iter()).zip(high.iter()) {
+        *pair = [even, odd];
     }
-    for i in 0..nh {
-        x[2 * i + 1] = high[i];
+    if let [last] = tail {
+        *last = low[pairs.len()];
     }
 }
 
@@ -539,6 +545,43 @@ mod tests {
         inverse_97(&mut p, 40, 24, 3).unwrap();
         for (i, (&want, &got)) in plane.iter().zip(p.iter()).enumerate() {
             assert!((want - got).abs() < 1e-2, "sample {i}: {want} vs {got}");
+        }
+    }
+
+    #[test]
+    fn dwt97_strips_match_independent_columns_bit_for_bit() {
+        for w in [1, STRIP - 1, STRIP, STRIP + 1, 2 * STRIP + 3] {
+            let width = w + 5; // A smaller LL region keeps the plane's stride.
+            for h in [2usize, 3, 8, 17] {
+                let input: Vec<_> = (0..width * h)
+                    .map(|i| (i * 71 % 113) as f32 - 57.5)
+                    .collect();
+                for inverse in [false, true] {
+                    let mut actual = input.clone();
+                    let mut scratch = vec![0.0; h * STRIP];
+                    columns_97(&mut actual, width, w, h, &mut scratch, inverse);
+                    let mut expected = input.clone();
+                    for x in 0..w {
+                        let mut col: Vec<_> =
+                            input.iter().skip(x).step_by(width).copied().collect();
+                        if inverse {
+                            inverse_97(&mut col, h, 1, 1).unwrap();
+                        } else {
+                            forward_97(&mut col, h, 1, 1).unwrap();
+                        }
+                        for (y, value) in col.into_iter().enumerate() {
+                            expected[y * width + x] = value;
+                        }
+                    }
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(expected)
+                            .all(|(a, b)| a.to_bits() == b.to_bits()),
+                        "{w}x{h}, inverse={inverse}"
+                    );
+                }
+            }
         }
     }
 

@@ -93,21 +93,27 @@ fn dwt53_fwd(config: &BenchConfig) -> BenchOutput {
 /// `config`, and gating it on `config.irreversible` would leave every other
 /// lane with no 9/7 record to compare against.
 fn dwt97_fwd(_config: &BenchConfig) -> BenchOutput {
-    dwt97_plane(2048, 2048)
+    dwt97_plane(2048, 2048, false)
 }
 
 // A single odd-width row isolates the sample split and its trailing even sample.
 fn dwt97_row(_config: &BenchConfig) -> BenchOutput {
-    dwt97_plane(4097, 1)
+    dwt97_plane(4097, 1, false)
 }
 
-fn dwt97_plane(w: usize, h: usize) -> BenchOutput {
+fn dwt97_plane(w: usize, h: usize, inverse: bool) -> BenchOutput {
     #[allow(clippy::cast_precision_loss)] // 16-bit samples are exact in f32
-    let plane: Vec<f32> = synthetic_plane(w, h).iter().map(|&s| s as f32).collect();
+    let mut plane: Vec<f32> = synthetic_plane(w, h).iter().map(|&s| s as f32).collect();
+    let transform = if inverse {
+        ndic_htj2k::dwt::forward_97(&mut plane, w, h, 5).expect("dwt97");
+        ndic_htj2k::dwt::inverse_97
+    } else {
+        ndic_htj2k::dwt::forward_97
+    };
     let mut buf = plane.clone();
     let raw_ns = time_samples(12, || {
         buf.copy_from_slice(&plane);
-        ndic_htj2k::dwt::forward_97(&mut buf, w, h, 5).expect("dwt97");
+        transform(&mut buf, w, h, 5).expect("dwt97");
     });
     raw_ns.into()
 }
@@ -250,6 +256,9 @@ fn ht_decode_narrow(config: &BenchConfig) -> BenchOutput {
 
 inventory::submit! { BenchEntry::new("transform", "dwt53_fwd_2048", dwt53_fwd) }
 inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_4097x1", dwt97_row) }
+inventory::submit! { BenchEntry::new("transform", "dwt97_inv_2048", |_| dwt97_plane(2048, 2048, true)) }
+inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_257x255", |_| dwt97_plane(257, 255, false)) }
+inventory::submit! { BenchEntry::new("transform", "dwt97_inv_257x255", |_| dwt97_plane(257, 255, true)) }
 inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_2048", dwt97_fwd) }
 inventory::submit! { BenchEntry::new("htj2k", "odd_encode_255", ht_encode_odd) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_encode_1024", ht_encode) }
