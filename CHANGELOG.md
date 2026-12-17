@@ -1,4 +1,4 @@
-## Unreleased
+## v0.4.0 (2026-12-17)
 
 ### 💥 Breaking Changes
 
@@ -31,8 +31,18 @@
   renamed (`Float` is now `F32`). A chunk 0.1 wrote at a fixed rate whose
   block budget is 16659 to 32768 bits no longer reads back (see below).
 
+### ✨ Features
+
+- **bench**: chart, outliers and failures-only table in the PR report
+
+### 🐛 Bug Fixes
+
+- **bench**: keep the trap's cleanup when the notice cannot be written
+- **zarr**: name the data type a chunk needs when nd_lift cannot narrow
+
 ### ⚡ Performance
 
+- **htj2k**: share the quad column across encoder line buffers
 - **zfp**: bump zfp-rs to 1.0.1
 
   `zfp-rs` 1.0 no longer writes each bit through an indirect call
@@ -46,6 +56,20 @@
   (`ZFP_MAX_BITS`, more bits per value than any sample type holds), are now
   `Error::InvalidArgument`, so a chunk 0.1 wrote at a budget of 16659 to 32768
   bits no longer reads back.
+
+- **htj2k**: split 9/7 wavelet samples in pairs
+
+### 📚 Documentation
+
+- **plans**: record the zfp-rs 1.0 bump plan
+- **plans**: record the plan for the PR benchmark report
+- add the planning record for the nd_lift data-type refusal
+- **plans**: add the planning record for the Rust toolchain bump
+
+### 🧪 Tests
+
+- **ci**: cover the report hand-off from Bench to Bench comment
+- **bench**: satisfy clippy 1.100's assert_is_empty in the chart bins test
 
 ### 📦 Build
 
@@ -72,6 +96,24 @@
   `tracing-subscriber` in `ndic-cli` (ten packages fewer in its tree), and
   `js-sys` in the `wasm` feature of `ndic-zarr`. The seven crates also drop
   `homepage`, which repeated `repository`.
+
+- drop unused dependencies and the duplicate homepage
+
+### 🤖 Continuous Integration
+
+- **bench**: post the report from a workflow_run so fork PRs can get it
+- **bench**: post a notice when the run left no report, only from the PR head
+- check rust MSRV 1.98.0
+
+### 🧹 Chores
+
+- add a note on API stability to the AGENTS.md
+- regenerate the fabro workflows from fidfab cb201bb
+- update the fidfab subtree to cb201bb
+- regenerate the fabro workflows from fidfab f7d971e
+- update the fidfab subtree to f7d971e
+- regenerate the fabro workflows from fidfab 71e6bcf
+- update the fidfab subtree to 71e6bcf
 
 ## v0.3.0 (2026-12-08)
 
