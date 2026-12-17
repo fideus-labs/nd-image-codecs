@@ -362,8 +362,9 @@ pub fn parse_packet_header(
         }
     }
     if empty_packet {
-        // All bands degenerate: still one bit on the wire.
-        let _ = bb.read_bit();
+        // All bands degenerate: still one bit on the wire, and a packet without it is
+        // truncated, as `write_packet`'s single zero byte for it says.
+        bb.read_bit()?;
     }
 
     let mut header_len = bb.terminate();

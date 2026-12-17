@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::ValueEnum;
 use ndic_codestream::{Codestream, jph};
-use ndic_core::{CoeffPlane, EncodeParams, ProgressionOrder, SampleType};
+use ndic_core::{CoeffPlane, EncodeParams, ProgressionOrder, SampleType, precinct_exponents};
 
 use crate::image_io;
 
@@ -78,6 +78,14 @@ pub struct CompressArgs {
     /// Progression order.
     #[arg(long, value_enum, default_value = "rpcl")]
     pub progression: ProgArg,
+    /// Precinct sizes, as a comma-separated list of `WxH` in samples, e.g.
+    /// `256x256` or `128x128,256x256`. The first entry is the coarsest
+    /// resolution (the LL band) and each next entry the next finer one; the
+    /// last entry repeats for every remaining finer resolution. Each side is
+    /// a power of two from 1 to 32768, and at least 2 for every resolution
+    /// above the coarsest. Omit for maximal precincts.
+    #[arg(long, value_delimiter = ',', value_parser = parse_precinct, value_name = "WxH")]
+    pub precincts: Option<Vec<[u32; 2]>>,
     /// Raw input dimensions as `WxH`.
     #[arg(long)]
     pub raw_size: Option<String>,
@@ -122,6 +130,32 @@ fn parse_wxh(s: &str) -> anyhow::Result<(usize, usize)> {
     Ok((w.trim().parse()?, h.trim().parse()?))
 }
 
+/// Parses one `--precincts` entry, `WxH`, into the `[width, height]` pair the codec
+/// configuration and the series builder take. Only the shape is checked here; whether the
+/// sizes are valid is for `ndic_core::precinct_exponents` to say, with the entry's index.
+pub fn parse_precinct(s: &str) -> Result<[u32; 2], String> {
+    let invalid = || format!("expected WxH, such as 256x256, got {s:?}");
+    let (w, h) = s.split_once(['x', 'X']).ok_or_else(invalid)?;
+    Ok([
+        w.trim().parse().map_err(|_| invalid())?,
+        h.trim().parse().map_err(|_| invalid())?,
+    ])
+}
+
+/// The precinct sizes of a `COD` as `--precincts` takes them: `WxH` per resolution, coarsest
+/// first, in samples. `None` for maximal precincts.
+fn precinct_sizes(cod: &ndic_codestream::markers::Cod) -> Option<String> {
+    if cod.precincts.is_empty() {
+        return None;
+    }
+    let sizes: Vec<String> = cod
+        .precincts
+        .iter()
+        .map(|&(ppx, ppy)| format!("{}x{}", 1u32 << ppx.min(15), 1u32 << ppy.min(15)))
+        .collect();
+    Some(sizes.join(","))
+}
+
 /// Runs `ndic compress`.
 #[allow(clippy::cast_precision_loss)] // ratio display only
 pub fn compress(args: &CompressArgs) -> anyhow::Result<()> {
@@ -133,6 +167,9 @@ pub fn compress(args: &CompressArgs) -> anyhow::Result<()> {
         (None, None) => None,
         _ => bail!("--raw-size and --raw-dtype must be given together"),
     };
+    let precincts = args.precincts.clone().unwrap_or_default();
+    // Checked against `levels` before the image is read, so a refusal names the entry first.
+    precinct_exponents(&precincts, args.levels)?;
     let image = image_io::load(&args.input, raw)?;
     let (cbw, cbh) = parse_wxh(&args.block)?;
     let params = EncodeParams {
@@ -141,6 +178,7 @@ pub fn compress(args: &CompressArgs) -> anyhow::Result<()> {
             u16::try_from(cbw).context("block width")?,
             u16::try_from(cbh).context("block height")?,
         ),
+        precincts,
         progression: args.progression.into(),
         ..EncodeParams::default()
     };
@@ -149,7 +187,23 @@ pub fn compress(args: &CompressArgs) -> anyhow::Result<()> {
         .iter()
         .map(|c| CoeffPlane::new(c, image.width, image.height))
         .collect::<Result<_, _>>()?;
-    let stream = ndic_codestream::encode_image(&planes, image.dtype, &params)?;
+    // `compress` always writes the PLT index, so of the library's two remedies for a stream
+    // that index cannot hold, only larger precincts apply here.
+    let Some(stream) = ndic_codestream::encode_image_if_indexable(
+        &planes,
+        image.dtype.bit_depth(),
+        image.dtype.is_signed(),
+        &params,
+    )?
+    else {
+        let packets =
+            ndic_codestream::packet_count(image.width, image.height, planes.len(), &params)?;
+        bail!(
+            "the {packets} packets these precincts give are more, or longer, than the PLT index \
+             of one tile-part can hold, and ndic compress always writes that index; use larger \
+             precincts"
+        );
+    };
 
     let boxed = args
         .output
@@ -289,11 +343,10 @@ pub fn inspect(args: &InspectArgs) -> anyhow::Result<()> {
         cs.cod.cb_size().1,
         if cs.cod.wavelet == 1 { "5/3" } else { "9/7" },
         if cs.cod.is_ht() { "HT" } else { "EBCOT" },
-        if cs.cod.precincts.is_empty() {
-            ", maximal precincts".to_owned()
-        } else {
-            format!(", precincts {:?}", cs.cod.precincts)
-        },
+        precinct_sizes(&cs.cod).map_or_else(
+            || ", maximal precincts".to_owned(),
+            |sizes| format!(", precincts {sizes}")
+        ),
     );
     println!(
         "QCD: style {}, {} guard bit(s), {} subband(s)",
@@ -357,6 +410,7 @@ mod tests {
             levels: 3,
             block: "64x64".into(),
             progression: ProgArg::Rpcl,
+            precincts: None,
             raw_size: None,
             raw_dtype: None,
         }
@@ -393,6 +447,133 @@ mod tests {
             packets: true,
         })
         .unwrap();
+    }
+
+    /// `--precincts` reaches the codestream, `expand` restores the image exactly, and
+    /// `inspect` reports the sizes in the form the flag takes.
+    #[test]
+    fn precincts_roundtrip_and_are_reported_as_wxh() {
+        let src = tmp("precincts.pgm");
+        let j2c = tmp("precincts.j2c");
+        let out = tmp("precincts-out.pgm");
+        let (w, h) = (200usize, 150usize);
+        let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+        pgm.extend((0..w * h).map(|i| {
+            let (x, y) = (i % w, i / w);
+            u8::try_from((3 * x + 5 * y + (x / 7) * 11) % 256).unwrap()
+        }));
+        std::fs::write(&src, &pgm).unwrap();
+
+        // Maximal precincts first: one packet per resolution, nothing to report.
+        compress(&compress_args(&src, &j2c)).unwrap();
+        let plain = std::fs::read(&j2c).unwrap();
+        let cs = Codestream::parse(&plain).unwrap();
+        assert_eq!(cs.cod.scod & 1, 0);
+        assert_eq!(precinct_sizes(&cs.cod), None);
+        assert_eq!(cs.packet_index().unwrap().len(), 4);
+
+        // Width before height, coarsest resolution first, the last entry repeated.
+        let mut args = compress_args(&src, &j2c);
+        args.precincts = Some(vec![[32, 16], [64, 64]]);
+        compress(&args).unwrap();
+        let stream = std::fs::read(&j2c).unwrap();
+        let cs = Codestream::parse(&stream).unwrap();
+        assert_eq!(cs.cod.scod & 1, 1);
+        assert_eq!(cs.cod.precincts, [(5, 4), (6, 6), (6, 6), (6, 6)]);
+        assert_eq!(
+            precinct_sizes(&cs.cod).as_deref(),
+            Some("32x16,64x64,64x64,64x64")
+        );
+        // Resolutions are 25x19, 50x38, 100x75 and 200x150 samples: 1x2, 1x1, 2x2 and 4x3
+        // precincts.
+        assert_eq!(cs.packet_index().unwrap().len(), 2 + 1 + 4 + 12);
+        inspect(&InspectArgs {
+            input: j2c.clone(),
+            packets: true,
+        })
+        .unwrap();
+
+        expand(&ExpandArgs {
+            input: j2c.clone(),
+            output: out.clone(),
+            resolution: None,
+            partial: false,
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&src).unwrap(), std::fs::read(&out).unwrap());
+
+        // What `inspect` prints is a list `--precincts` takes, and gives the same stream.
+        args.precincts = Some(vec![[32, 16], [64, 64], [64, 64], [64, 64]]);
+        compress(&args).unwrap();
+        assert_eq!(std::fs::read(&j2c).unwrap(), stream);
+    }
+
+    #[test]
+    fn invalid_precincts_are_refused_before_the_image_is_read() {
+        // The input does not exist: a refusal that names the precincts came first.
+        let mut args = compress_args(&tmp("no-such-input.pgm"), &tmp("unwritten.j2c"));
+        let mut refusal = |precincts: Vec<[u32; 2]>| {
+            args.precincts = Some(precincts);
+            compress(&args).expect_err("must be refused").to_string()
+        };
+        assert!(refusal(vec![[100, 128]]).contains(
+            "precincts[0] = [100, 128]: each side must be a power of two from 1 to 32768"
+        ),);
+        assert!(refusal(vec![[65536, 64]]).contains("precincts[0] = [65536, 64]"));
+        assert!(refusal(vec![[64, 64], [1, 64]]).contains("applies to resolution 1"));
+        // Three levels give four resolutions.
+        assert!(refusal(vec![[64, 64]; 5]).contains("precincts has 5 entries"));
+        assert!(!tmp("unwritten.j2c").exists());
+
+        // More levels than `COD` declares, with or without precincts and however long the list:
+        // `inspect` would refuse the stream, so `compress` must not write it.
+        let level_bound = "xy_levels must be an integer in 0..=32, got 33";
+        args.levels = 33;
+        for precincts in [None, Some(vec![[256, 256]]), Some(vec![[256, 256]; 34])] {
+            args.precincts = precincts;
+            let message = compress(&args).expect_err("must be refused").to_string();
+            assert!(message.contains(level_bound), "{message}");
+        }
+        assert!(!tmp("unwritten.j2c").exists());
+    }
+
+    /// `compress` always writes the `PLT` index, so a stream that index cannot hold is refused
+    /// with larger precincts as the only remedy, not the library's `emit_tlm_plt`.
+    #[test]
+    fn an_unindexable_stream_names_only_larger_precincts() {
+        // 4080 x 4080 one-sample precincts: 16,646,400 packets, past the 16,639,744 one
+        // tile-part's `PLT` segments index, so the refusal comes before any block is coded.
+        let side = 4080usize;
+        assert!(side * side > ndic_codestream::MAX_INDEXED_PACKETS);
+        let src = tmp("unindexable.raw");
+        let j2c = tmp("unindexable.j2c");
+        std::fs::write(&src, vec![0u8; side * side]).unwrap();
+        let mut args = compress_args(&src, &j2c);
+        args.levels = 0;
+        args.precincts = Some(vec![[1, 1]]);
+        args.raw_size = Some(format!("{side}x{side}"));
+        args.raw_dtype = Some(DtypeArg::U8);
+        let message = format!("{:#}", compress(&args).expect_err("must be refused"));
+        assert_eq!(
+            message,
+            "the 16646400 packets these precincts give are more, or longer, than the PLT index \
+             of one tile-part can hold, and ndic compress always writes that index; use larger \
+             precincts"
+        );
+        assert!(!j2c.exists());
+        std::fs::remove_file(&src).unwrap();
+    }
+
+    #[test]
+    fn parses_precinct_entries() {
+        assert_eq!(parse_precinct("256x256"), Ok([256, 256]));
+        assert_eq!(parse_precinct(" 64X128"), Ok([64, 128]));
+        for bad in ["256", "256x", "x256", "8x-8", "8x8x8", "ax8", ""] {
+            assert_eq!(
+                parse_precinct(bad),
+                Err(format!("expected WxH, such as 256x256, got {bad:?}")),
+            );
+        }
     }
 
     #[test]

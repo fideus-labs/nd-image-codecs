@@ -2,20 +2,24 @@
 //! `TLM`/`PLT`-driven packet index and partial (by-resolution) decode.
 //!
 //! Supported scope: single tile anchored at the canvas origin, HT blocks,
-//! one quality layer, maximal precincts, reversible 5/3. Multi-component
-//! streams decode independently, with the reversible colour transform
-//! (RCT) inverted when `COD` signals it.
+//! one quality layer, reversible 5/3, maximal or explicit precincts under
+//! any of the five progression orders, as `COD` names it (no `POC`).
+//! Decoding takes unsigned components of up to 31 bits (the samples decode
+//! to `i32`); the packet index takes any depth. Multi-component streams
+//! decode independently, with the reversible colour transform (RCT)
+//! inverted when `COD` signals it.
 
 extern crate alloc;
 
 use alloc::borrow::Cow;
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use ndic_core::{Error, Result};
 use ndic_htj2k::{BlockPasses, dwt};
 
 use crate::geometry::{
-    bands_of_resolution, effective_cb, packet_sequence, precinct_block_range, precinct_grid,
+    bands_of_resolution, effective_cb, packet_visits, precinct_block_range, precinct_grid,
 };
 use crate::markers::{self, Cap, Cod, Siz, Sot, parse_com, parse_plt, parse_tlm};
 use crate::packet::{ParseBand, parse_packet_header};
@@ -25,6 +29,46 @@ fn err(offset: usize, message: &str) -> Error {
     Error::Codestream {
         offset,
         message: message.into(),
+    }
+}
+
+/// `ncomps` zeroed planes of `width x height` coefficients, or an error where
+/// they cannot be had.
+///
+/// A valid stream of a few bytes declares a plane of up to 2^30 samples per
+/// byte: one empty packet covers a 32768 x 32768 precinct. So the planes are
+/// sized with checked arithmetic and reserved fallibly. `vec!` would abort the
+/// process where the allocator gives out, and on wasm32, whose allocations stop
+/// at `isize::MAX` (2 GiB), would trap the instance before asking it.
+fn zeroed_planes(ncomps: usize, width: usize, height: usize) -> Result<Vec<Vec<i32>>> {
+    let refuse = || Error::Unsupported {
+        message: alloc::format!(
+            "{ncomps} plane(s) of {width} x {height} coefficients do not fit in memory"
+        ),
+    };
+    let samples = width.checked_mul(height).ok_or_else(refuse)?;
+    let mut planes = Vec::new();
+    planes.try_reserve_exact(ncomps).map_err(|_| refuse())?;
+    for _ in 0..ncomps {
+        let mut plane = Vec::new();
+        plane.try_reserve_exact(samples).map_err(|_| refuse())?;
+        plane.resize(samples, 0);
+        planes.push(plane);
+    }
+    Ok(planes)
+}
+
+/// Undoes the DC level shift of an unsigned `depth`-bit component (`1..=31`) and clamps each
+/// sample to `0..2^depth`.
+///
+/// A coefficient takes up to 31 magnitude bits, so raising it by half the range can pass
+/// `i32::MAX`. Saturating there gives what wider arithmetic gives after the clamp, because the
+/// clamp's top is at most `i32::MAX`, and it keeps the loop in 32-bit lanes.
+fn restore_dc_level(plane: &mut [i32], depth: u8) {
+    let half = 1i32 << (depth - 1);
+    let max = i32::MAX >> (31 - depth);
+    for v in plane {
+        *v = v.saturating_add(half).clamp(0, max);
     }
 }
 
@@ -65,6 +109,11 @@ pub struct Codestream<'a> {
     /// For a [`Codestream::parse_prefix`] of a truncated stream this is the
     /// *declared* extent (from `Psot`), which may exceed the bytes on hand.
     total_len: usize,
+    /// Whether the body bytes of the *whole* stream are known: `EOC` closed it,
+    /// or every tile-part `TNsot` counts is on hand and none is open-ended
+    /// (`Psot == 0`). A prefix that stops before a later tile-part, or inside
+    /// an open-ended one, leaves it unknown.
+    extent_known: bool,
     /// The `SIZ` marker.
     pub siz: Siz,
     /// The `COD` marker.
@@ -77,6 +126,12 @@ pub struct Codestream<'a> {
     pub comment: Option<alloc::string::String>,
     /// Tile-part lengths from `TLM` (empty if absent).
     pub tlm: Vec<u32>,
+    /// Whether a `PPM` or `PPT` segment moved packet headers out of the tile
+    /// bodies. The stream still parses, but the index and the decoder refuse it.
+    packed_headers: bool,
+    /// Whether a `POC` segment reorders the packets against `COD`'s progression. The stream
+    /// still parses, but the index and the decoder, which visit `COD`'s order, refuse it.
+    progression_changes: bool,
     /// Offset of the first `SOT` (end of the main header).
     pub first_tile_offset: usize,
     /// Tile-parts in codestream order.
@@ -152,6 +207,8 @@ impl<'a> Codestream<'a> {
         let mut cap = None;
         let mut comment = None;
         let mut tlm = Vec::new();
+        let mut packed_headers = false;
+        let mut progression_changes = false;
 
         // ---- main header ----------------------------------------------
         loop {
@@ -182,7 +239,9 @@ impl<'a> Codestream<'a> {
                         message: "per-component COC/QCC overrides".into(),
                     });
                 }
-                _ => {} // skip unknown segments (PPM, CRG, ...)
+                markers::PPM => packed_headers = true,
+                markers::POC => progression_changes = true,
+                _ => {} // skip unknown segments (CRG, ...)
             }
             pos = next;
         }
@@ -195,6 +254,7 @@ impl<'a> Codestream<'a> {
         // ---- tile-parts ------------------------------------------------
         let mut tile_parts: Vec<TilePart> = Vec::new();
         let total_len;
+        let mut reached_eoc = false;
         // The declared full-stream extent from the tile-parts on hand:
         // `Psot`-carrying tile-parts end at a known byte and the last one is
         // followed by `EOC`; an open-ended (`Psot == 0`) tile-part in a
@@ -230,6 +290,7 @@ impl<'a> Codestream<'a> {
             };
             if marker == markers::EOC {
                 total_len = pos + 2;
+                reached_eoc = true;
                 break;
             }
             if marker != markers::SOT {
@@ -260,6 +321,8 @@ impl<'a> Codestream<'a> {
                 };
                 match marker {
                     markers::PLT => plt.extend(parse_plt(payload, pos)?),
+                    markers::PPT => packed_headers = true,
+                    markers::POC => progression_changes = true,
                     markers::COD | markers::QCD | markers::COC | markers::QCC => {
                         return Err(Error::Unsupported {
                             message: "tile-part coding-style overrides".into(),
@@ -292,16 +355,27 @@ impl<'a> Codestream<'a> {
             });
             pos = body_end;
         }
+        // A strict parse always ends at `EOC`. A prefix knows the whole extent
+        // only when the tile-part set is complete (`TNsot == 0` states no
+        // count) and each one declared its length.
+        let extent_known = reached_eoc
+            || (tile_parts.iter().all(|tp| tp.sot.psot != 0)
+                && tile_parts
+                    .first()
+                    .is_some_and(|tp| usize::from(tp.sot.tnsot) == tile_parts.len()));
 
         Ok(Self {
             data,
             total_len,
+            extent_known,
             siz,
             cod,
             quant,
             cap,
             comment,
             tlm,
+            packed_headers,
+            progression_changes,
             first_tile_offset,
             tile_parts,
         })
@@ -350,9 +424,19 @@ impl<'a> Codestream<'a> {
                 message: "multiple quality layers".into(),
             });
         }
-        if matches!(self.cod.progression, 3 | 4) && self.cod.scod & 1 != 0 {
+        // Packet headers are read inline, and the index and decode bounds
+        // count at least the empty-packet byte per packet. Packed headers
+        // leave an empty packet zero bytes in the body.
+        if self.packed_headers {
             return Err(Error::Unsupported {
-                message: "PCRL/CPRL with explicit precinct sizes".into(),
+                message: "packed packet headers (PPM/PPT)".into(),
+            });
+        }
+        // Packets are visited in `COD`'s progression only; under a `POC` that order would
+        // map each packet to the wrong precinct and decode wrong samples without an error.
+        if self.progression_changes {
+            return Err(Error::Unsupported {
+                message: "progression order changes (POC)".into(),
             });
         }
         Ok(())
@@ -371,10 +455,10 @@ impl<'a> Codestream<'a> {
         )
     }
 
-    /// The packet visit order: `(comp, res, px, py)` per the progression
-    /// (T.800 §B.12, single tile, one layer).
-    fn packet_sequence(&self) -> Vec<(usize, u8, usize, usize)> {
-        packet_sequence(
+    /// The packet visit order, `(comp, res, px, py)` per the progression
+    /// (T.800 §B.12, single tile, one layer), generated as it is visited.
+    fn packet_order(&self) -> Box<dyn Iterator<Item = (usize, u8, usize, usize)> + '_> {
+        packet_visits(
             self.cod.progression,
             self.siz.comps.len(),
             self.cod.decomps,
@@ -383,12 +467,26 @@ impl<'a> Codestream<'a> {
         )
     }
 
+    /// Packets of resolutions `0..=max_res` across all components, counted
+    /// from the precinct grids without enumerating them (saturating).
+    fn packets_through(&self, max_res: u8) -> usize {
+        (0..=max_res)
+            .map(|r| {
+                let (nx, ny) = self.precinct_grid(r);
+                nx.saturating_mul(ny)
+            })
+            .fold(0usize, usize::saturating_add)
+            .saturating_mul(self.siz.comps.len())
+    }
+
     /// Reconstructs the packet index purely from `TLM`/`PLT` — no packet
     /// header is decoded.
     ///
     /// # Errors
-    /// [`Error::Unsupported`] when the stream carries no `TLM`/`PLT`;
-    /// [`Error::Codestream`] when the index is inconsistent.
+    /// [`Error::Unsupported`] when the stream carries no `TLM`/`PLT`, packs
+    /// its packet headers (`PPM`/`PPT`) or is otherwise outside the decoding
+    /// scope; [`Error::Codestream`] when the index is inconsistent or lists a
+    /// zero-length packet.
     pub fn packet_index(&self) -> Result<Vec<PacketSpan>> {
         self.check_supported()?;
         if self.tile_parts.iter().any(|tp| tp.plt.is_empty()) {
@@ -410,15 +508,42 @@ impl<'a> Codestream<'a> {
             }
         }
 
-        let order = self.packet_sequence();
-        let mut spans = Vec::with_capacity(order.len());
-        let mut oi = 0;
+        // Compare counts before enumerating: a header of a few bytes can
+        // declare a billion 1x1 precincts, and the sequence would be
+        // allocated in full before a short `PLT` was noticed.
+        let listed: usize = self.tile_parts.iter().map(|tp| tp.plt.len()).sum();
+        let expected = self.packets_through(self.cod.decomps);
+        if listed != expected {
+            let at = self
+                .tile_parts
+                .first()
+                .map_or(self.data.len(), |tp| tp.body.start);
+            return Err(err(
+                at,
+                if listed > expected {
+                    "PLT lists more packets than expected"
+                } else {
+                    "PLT covers fewer packets than expected"
+                },
+            ));
+        }
+
+        // The counts agree, so the order has exactly one packet per `PLT`
+        // entry and the zip below pairs them all. It is generated as it is
+        // zipped: held whole, it would cost as much again as the spans.
+        let mut spans = Vec::with_capacity(listed);
+        let mut order = self.packet_order();
         for tp in &self.tile_parts {
             let mut off = tp.body.start;
-            for &len in &tp.plt {
-                let Some(&(comp, res, px, py)) = order.get(oi) else {
-                    return Err(err(off, "PLT lists more packets than expected"));
-                };
+            for (&len, (comp, res, px, py)) in tp.plt.iter().zip(order.by_ref()) {
+                // An inline packet header is at least one byte (the
+                // empty-packet bit), and `check_supported` refuses packed
+                // ones, so a zero entry is malformed even when the count and
+                // the total still match: a plan would skip its packet and
+                // fetch the next one's bytes in its place.
+                if len == 0 {
+                    return Err(err(off, "PLT lists a zero-length packet"));
+                }
                 spans.push(PacketSpan {
                     comp,
                     res,
@@ -427,17 +552,10 @@ impl<'a> Codestream<'a> {
                     len: len as usize,
                 });
                 off += len as usize;
-                oi += 1;
             }
             if off != tp.body.end {
                 return Err(err(off, "PLT lengths do not cover the tile-part body"));
             }
-        }
-        if oi != order.len() {
-            return Err(err(
-                self.data.len(),
-                "PLT covers fewer packets than expected",
-            ));
         }
         Ok(spans)
     }
@@ -453,10 +571,21 @@ impl<'a> Codestream<'a> {
     /// Decodes resolutions `0..=max_res`, returning the reduced image.
     ///
     /// # Errors
-    /// [`Error::Codestream`] on malformed packets or block data.
+    /// [`Error::Codestream`] on malformed packets or block data;
+    /// [`Error::Unsupported`] for a stream this reader does not decode, or
+    /// planes larger than the target can allocate.
     #[allow(clippy::too_many_lines, clippy::similar_names)]
     pub fn decode_to_resolution(&self, max_res: u8) -> Result<Decoded> {
         self.check_supported()?;
+        // Samples decode to `i32`. A signed sample is its coefficient, which the QCD datapath
+        // bound keeps in range; an unsigned one is raised by half its range, so past 31 bits it
+        // would not fit. Only the samples are limited: the packet index and the range plans
+        // built on it never restore one, so they serve such a stream.
+        if self.siz.comps.iter().any(|c| !c.signed && c.depth > 31) {
+            return Err(Error::Unsupported {
+                message: "unsigned components deeper than 31 bits".into(),
+            });
+        }
         let max_res = max_res.min(self.cod.decomps);
         let levels = self.cod.decomps;
         let width = self.siz.xsiz as usize;
@@ -480,7 +609,31 @@ impl<'a> Codestream<'a> {
             }
         };
 
-        let mut planes = alloc::vec![alloc::vec![0i32; width * height]; ncomps];
+        // Every packet is at least one byte (the empty-packet bit of its
+        // inline header: `check_supported` refuses packed ones). So the
+        // packets of resolutions `0..=max_res` are on hand, prefix or not, and
+        // when the whole stream's extent is known its tile-parts declare a
+        // byte at least for every packet. Both are checked before anything is
+        // allocated, so a short stream whose header declares a huge precinct
+        // grid is refused, whichever resolution is asked for. A prefix missing
+        // later tile-parts is held to the on-hand check alone: the packets it
+        // visits each take a byte on hand, and the planes are sized for
+        // `max_res` only.
+        let declared = self
+            .tile_parts
+            .iter()
+            .map(|tp| tp.body.len())
+            .fold(0usize, usize::saturating_add);
+        if (self.extent_known && self.packets_through(levels) > declared)
+            || self.packets_through(max_res) > body.len()
+        {
+            return Err(err(body.len(), "packet body truncated"));
+        }
+
+        // Resolutions `0..=max_res` fill the top-left `out_w x out_h` of the
+        // Mallat plane, so that region is all a reduced decode allocates.
+        let (out_w, out_h) = dwt::level_dims(width, height, levels - max_res);
+        let mut planes = zeroed_planes(ncomps, out_w, out_h)?;
         let (cbw_n, cbh_n) = self.cod.cb_size();
         let uses_sop = self.cod.scod & 2 != 0;
         let uses_eph = self.cod.scod & 4 != 0;
@@ -490,17 +643,19 @@ impl<'a> Codestream<'a> {
         // LRCP/RLCP/RPCL that is the last packet before any higher
         // resolution, under PCRL/CPRL the last component's. This is what
         // makes a byte-range *prefix* decodable — the packets past it need
-        // not exist.
-        let sequence = self.packet_sequence();
-        let last_needed = sequence.iter().rposition(|&(_, res, _, _)| res <= max_res);
+        // not exist. The visit order is generated as it goes, so the packets
+        // past it are never enumerated either, and the ones before it are
+        // each a byte on hand.
+        let mut unread = self.packets_through(max_res);
+        let visits = self.packet_order();
 
         let mut cursor = 0usize;
         // One block buffer for the whole decode. `decode_block` fully overwrites its
         // `width x height` region, so a reused buffer needs no zeroing between blocks.
         let mut out: Vec<u32> = Vec::new();
         let mut block_decoder = ndic_htj2k::BlockDecoder::new();
-        for (i, (comp, res, ppx_i, ppy_i)) in sequence.into_iter().enumerate() {
-            if last_needed.is_none_or(|last| i > last) {
+        for (comp, res, ppx_i, ppy_i) in visits {
+            if unread == 0 {
                 break;
             }
             if cursor > body.len() {
@@ -578,7 +733,7 @@ impl<'a> Codestream<'a> {
                 // stores. Row slices hoist the index math and bounds checks out of the sample loop.
                 let plane = planes[comp].as_mut_slice();
                 for y in 0..rect.h {
-                    let dst_start = (band.y0 + rect.y + y) * width + band.x0 + rect.x;
+                    let dst_start = (band.y0 + rect.y + y) * out_w + band.x0 + rect.x;
                     let dst = &mut plane[dst_start..dst_start + rect.w];
                     let src = &out[y * rect.w..(y + 1) * rect.w];
                     for (d, &s) in dst.iter_mut().zip(src) {
@@ -587,28 +742,15 @@ impl<'a> Codestream<'a> {
                 }
             }
             cursor = p;
+            if res <= max_res {
+                unread -= 1;
+            }
         }
 
         // Inverse wavelet over the decoded region.
-        let (out_w, out_h) = dwt::level_dims(width, height, levels - max_res);
-        let mut comps_out = Vec::with_capacity(ncomps);
-        for plane in &mut planes {
-            // At full width the region is the plane's leading rows, so it is taken in place
-            // rather than copied into a fresh buffer.
-            let mut region = if out_w == width {
-                let mut region = core::mem::take(plane);
-                region.truncate(out_w * out_h);
-                region
-            } else {
-                let mut region = alloc::vec![0i32; out_w * out_h];
-                for y in 0..out_h {
-                    region[y * out_w..(y + 1) * out_w]
-                        .copy_from_slice(&plane[y * width..y * width + out_w]);
-                }
-                region
-            };
-            dwt::simd::inverse_53(&mut region, out_w, out_h, max_res)?;
-            comps_out.push(region);
+        let mut comps_out = planes;
+        for region in &mut comps_out {
+            dwt::simd::inverse_53(region, out_w, out_h, max_res)?;
         }
 
         // Inverse RCT, then the DC level un-shift with clamping.
@@ -631,13 +773,7 @@ impl<'a> Codestream<'a> {
         for (ci, plane) in comps_out.iter_mut().enumerate() {
             let cs = self.siz.comps[ci.min(self.siz.comps.len() - 1)];
             if !cs.signed {
-                let half = 1i32 << (cs.depth - 1);
-                // An i32 sample never exceeds a wider depth's maximum, so the bound saturates at
-                // i32::MAX and the clamp runs in 32-bit lanes, four samples per vector.
-                let max = i32::try_from((1i64 << cs.depth) - 1).unwrap_or(i32::MAX);
-                for v in plane.iter_mut() {
-                    *v = (*v + half).clamp(0, max);
-                }
+                restore_dc_level(plane, cs.depth);
             }
         }
 
@@ -651,6 +787,8 @@ impl<'a> Codestream<'a> {
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+
     use super::*;
 
     /// `segment` must answer exactly what the `pos + 2 + len` arithmetic it
@@ -671,5 +809,43 @@ mod tests {
         // `Lmar` below the two bytes it counts itself.
         assert_eq!(segment(&data, 4, 1), None);
         assert_eq!(segment(&data, 4, 0), None);
+    }
+
+    /// A plane the target cannot hold is an error, not an abort, and is
+    /// refused without being allocated: these sizes would not fit any
+    /// address space.
+    #[test]
+    fn planes_too_large_to_allocate_are_refused() {
+        let planes = zeroed_planes(3, 5, 4).unwrap();
+        assert_eq!(planes, alloc::vec![alloc::vec![0i32; 20]; 3]);
+        assert!(
+            zeroed_planes(0, usize::MAX, usize::MAX).is_err(),
+            "product overflows"
+        );
+        // `usize::MAX / 4` samples is more than `isize::MAX` bytes of `i32`.
+        let message = zeroed_planes(1, usize::MAX / 4, 1).unwrap_err().to_string();
+        assert!(message.contains("do not fit in memory"), "{message}");
+    }
+
+    /// The level un-shift clamps as wide arithmetic would, at both ends of the depths the
+    /// reader accepts, and does not overflow on the largest coefficients.
+    #[test]
+    fn the_dc_level_is_restored_without_overflow() {
+        let coeffs = [i32::MIN, -129, -128, 0, 127, 128, i32::MAX - 1, i32::MAX];
+        let mut plane = coeffs;
+        restore_dc_level(&mut plane, 8);
+        assert_eq!(plane, [0, 0, 0, 128, 255, 255, 255, 255]);
+
+        let mut plane = coeffs;
+        restore_dc_level(&mut plane, 31);
+        let h = 1 << 30;
+        assert_eq!(
+            plane,
+            [0, h - 129, h - 128, h, h + 127, h + 128, i32::MAX, i32::MAX]
+        );
+
+        let mut plane = [-2, -1, 0, 1, i32::MAX];
+        restore_dc_level(&mut plane, 1);
+        assert_eq!(plane, [0, 0, 1, 1, 1]);
     }
 }

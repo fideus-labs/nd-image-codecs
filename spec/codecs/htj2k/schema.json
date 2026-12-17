@@ -21,11 +21,76 @@
         },
         "index": {
           "type": "boolean"
+        },
+        "precincts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 33,
+          "prefixItems": [
+            {
+              "$ref": "#/$defs/coarsest_precinct"
+            }
+          ],
+          "items": {
+            "$ref": "#/$defs/precinct"
+          }
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "$comment": "The repeat rule carries a lone precincts entry to every resolution. Only an explicit xy_levels of 0 (it defaults to 5) leaves resolution 0 alone, where a side of 1 is allowed, and it allows a single entry. The length bound for other level counts, xy_levels + 1 entries, is the codecs' to check.",
+      "if": {
+        "properties": {
+          "xy_levels": {
+            "const": 0
+          }
+        },
+        "required": ["xy_levels"]
+      },
+      "then": {
+        "properties": {
+          "precincts": {
+            "maxItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "precincts": {
+            "if": {
+              "maxItems": 1
+            },
+            "then": {
+              "items": {
+                "$ref": "#/$defs/precinct"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "required": ["name"],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "$defs": {
+    "coarsest_precinct": {
+      "description": "[width, height] of resolution 0, in samples of that resolution.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "enum": [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
+      }
+    },
+    "precinct": {
+      "description": "[width, height] of a resolution above 0, where a side of 1 is not allowed.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {
+        "type": "integer",
+        "enum": [2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768]
+      }
+    }
+  }
 }

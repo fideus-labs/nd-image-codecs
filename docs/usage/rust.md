@@ -42,6 +42,37 @@ assert_eq!(codecs[0]["name"], "transpose");
 The same builder backs `ndic series` and the Python/TypeScript mirrors; output
 is byte-identical across all three (see [Zarr & OME-Zarr](./zarr.md) for the rules).
 
+For a store that a client reads by region, `SeriesSpec::precincts` sets the
+precinct sizes of the `htj2k` plane codec: `[width, height]` pairs in samples,
+coarsest resolution first, the last one repeated for every finer resolution.
+It is `None` by default, and the series then has no `precincts` member:
+
+```rust
+use ndic_zarr::series::SeriesError;
+
+let zyx = vec![Axis::new(0, "z"), Axis::new(1, "y"), Axis::new(2, "x")];
+let mut region = SeriesSpec::new(zyx, vec![8, 512, 512], "uint16", Family::NdLiftHt);
+region.precincts = Some(vec![[128, 128], [256, 256]]);
+let region_codecs = codec_series(&region)?;
+assert_eq!(
+    region_codecs.last().unwrap()["configuration"]["precincts"],
+    serde_json::json!([[128, 128], [256, 256]]),
+);
+
+// A list the codec would refuse is refused when the series is built.
+region.precincts = Some(vec![[100, 128]]);
+match codec_series(&region) {
+    Err(SeriesError::InvalidPrecincts(message)) => assert_eq!(
+        message,
+        "precincts[0] = [100, 128]: each side must be a power of two from 1 to 32768",
+    ),
+    other => panic!("expected a refusal, got {other:?}"),
+}
+```
+
+[Zarr & OME-Zarr](./zarr.md#precincts-for-stores-read-by-region) has the rules
+and when to set it.
+
 ## Encode a plane / a volume
 
 `ndic-codestream` codes one 2D plane per call: components are
@@ -62,6 +93,27 @@ let samples: Vec<i32> = (0..width * height)
 let plane = CoeffPlane { samples: &samples, width, height };
 let codestream = ndic_codestream::writer::encode_image(&[plane], SampleType::U16, &params)?;
 assert_eq!(&codestream[..2], &[0xff, 0x4f]);   // SOC marker
+```
+
+`EncodeParams::precincts` is where the plane encoder takes precinct sizes, as
+`[width, height]` per resolution, coarsest first; empty, the default, means
+maximal precincts. The `htj2k` codec's configuration carries the same list as
+`Htj2kConfig::precincts`:
+
+```rust
+use ndic_zarr::htj2k::Htj2kConfig;
+
+let partitioned = EncodeParams { precincts: vec![[32, 32]], ..EncodeParams::default() };
+let partitioned_stream =
+    ndic_codestream::writer::encode_image(&[plane], SampleType::U16, &partitioned)?;
+// Resolution 5 is 64×48 samples: four 32×32 precincts where there was one.
+let packets = |stream: &[u8]| -> ndic_core::Result<usize> {
+    Ok(ndic_codestream::reader::Codestream::parse(stream)?.packet_index()?.len())
+};
+assert_eq!((packets(&codestream)?, packets(&partitioned_stream)?), (6, 9));
+
+let config = Htj2kConfig { precincts: Some(vec![[32, 32]]), ..Htj2kConfig::default() };
+config.validate()?;
 ```
 
 Cross-axis decorrelation is not an `EncodeParams` concern — it belongs to the

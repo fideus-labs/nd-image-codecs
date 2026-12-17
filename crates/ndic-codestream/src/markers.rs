@@ -28,6 +28,12 @@ pub const COM: u16 = 0xFF64;
 pub const TLM: u16 = 0xFF55;
 /// Packet lengths, tile-part header.
 pub const PLT: u16 = 0xFF58;
+/// Progression order change, main or tile-part header (read only to refuse it).
+pub const POC: u16 = 0xFF5F;
+/// Packed packet headers, main header (read only to refuse them).
+pub const PPM: u16 = 0xFF60;
+/// Packed packet headers, tile-part header (read only to refuse them).
+pub const PPT: u16 = 0xFF61;
 /// Start of tile-part.
 pub const SOT: u16 = 0xFF90;
 /// Start of packet (optional, in-bitstream).
@@ -274,6 +280,12 @@ impl Cod {
             return Err(err(offset, "COD too short"));
         }
         let scod = p[0];
+        // `SGcod` progression codes 0..=4 are LRCP, RLCP, RPCL, PCRL, CPRL
+        // (T.800 Table A.16); the packet order treats any other value as
+        // LRCP, which would decode packets into the wrong precincts.
+        if p[1] > 4 {
+            return Err(err(offset, "COD progression order out of range"));
+        }
         let decomps = p[5];
         if decomps > 32 {
             return Err(err(offset, "COD with more than 32 decomposition levels"));
@@ -568,6 +580,35 @@ mod tests {
         assert!(cod.is_ht());
         assert_eq!(cod.precinct_exp(3), (15, 15));
         assert_eq!(cod.cb_size(), (64, 64));
+    }
+
+    #[test]
+    fn cod_with_explicit_precincts_roundtrips() {
+        let cod = Cod {
+            scod: 1,
+            progression: 3,
+            layers: 1,
+            mct: 0,
+            decomps: 2,
+            cb_width_exp: 4,
+            cb_height_exp: 4,
+            cb_style: 0x40,
+            wavelet: 1,
+            // Resolution 0 first, `(PPx, PPy)`.
+            precincts: alloc::vec![(0, 3), (7, 8), (15, 1)],
+        };
+        let b = cod.to_bytes();
+        assert_eq!(b[0] & 1, 1, "Scod bit 0 announces the list");
+        // One byte per resolution after the ten fixed ones: PPx in the low nibble, PPy in the
+        // high (T.800 Table A.21).
+        assert_eq!(b[10..], [0x30, 0x87, 0x1F]);
+        assert_eq!(Cod::parse(&b, 0).unwrap(), cod);
+        assert_eq!(cod.precinct_exp(0), (0, 3));
+        assert_eq!(cod.precinct_exp(2), (15, 1));
+
+        // Without the bit the list is not written, whatever the struct holds.
+        let maximal = Cod { scod: 0, ..cod };
+        assert_eq!(maximal.to_bytes().len(), 10);
     }
 
     #[test]
