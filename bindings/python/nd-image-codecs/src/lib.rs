@@ -9,9 +9,9 @@
 //! Rust `zarrs` codec and the WASM binding — every ecosystem produces
 //! byte-identical chunks.
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBool, PyBytes};
 
 use ndic_core::SampleType;
 use ndic_zarr::htj2k::{Htj2kConfig, decode_chunk, encode_chunk};
@@ -37,10 +37,47 @@ fn sample_type(dtype: &str) -> PyResult<SampleType> {
     }
 }
 
+/// One side of a `precincts` pair: an integer that is not a `bool`.
+///
+/// `bool` is an `int` in Python, and pyo3 extracts `True` as 1, which is a valid side at
+/// resolution 0. The codec classes and the builder refuse a boolean side in Python; this refuses
+/// it here too, with the `TypeError` pyo3 gives any other side that is not an integer.
+///
+/// The boolean scalar of `numpy` (`numpy.bool`, or `numpy.bool_` before `numpy` 2) is refused
+/// the same way. It is no `bool` subclass, and before `numpy` 2.3 it converts to an integer with
+/// only a warning, so the integer extraction alone would take `np.True_` as 1 there.
+struct PrecinctSide(u32);
+
+/// Whether `side` is the boolean scalar of `numpy`, told by its type's module and name so that
+/// the binding needs no `numpy` import.
+fn is_numpy_bool(side: &Bound<'_, PyAny>) -> bool {
+    let ty = side.get_type();
+    ty.module()
+        .is_ok_and(|m| m.to_str().is_ok_and(|m| m == "numpy"))
+        && ty
+            .name()
+            .is_ok_and(|n| n.to_str().is_ok_and(|n| matches!(n, "bool" | "bool_")))
+}
+
+impl<'py> FromPyObject<'py> for PrecinctSide {
+    fn extract_bound(side: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if side.is_instance_of::<PyBool>() || is_numpy_bool(side) {
+            return Err(PyTypeError::new_err(
+                "a precinct side must be an integer, not a bool",
+            ));
+        }
+        side.extract().map(Self)
+    }
+}
+
 /// Encodes a chunk (native-endian elements, C order, trailing dims `(y, x)`)
 /// into the `htj2k` container `[header | plane index | codestreams…]`.
+///
+/// `precincts` is the codec's member of that name: `[width, height]` pairs,
+/// coarsest resolution first, the last one repeated. `None` is maximal
+/// precincts.
 #[pyfunction]
-#[pyo3(signature = (chunk, shape, dtype, *, xy_levels=5, reversible=true, progression="RPCL", index=true))]
+#[pyo3(signature = (chunk, shape, dtype, *, xy_levels=5, reversible=true, progression="RPCL", index=true, precincts=None))]
 #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
 // `Vec<usize>`: pyo3 extracts owned collections from Python lists.
 #[allow(clippy::needless_pass_by_value)]
@@ -53,12 +90,16 @@ fn htj2k_encode<'py>(
     reversible: bool,
     progression: &str,
     index: bool,
+    // An array, not a tuple: pyo3 extracts an array from any sequence of two, so the
+    // lists a JSON configuration holds and the tuples the codec class stores both arrive.
+    precincts: Option<Vec<[PrecinctSide; 2]>>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let config = Htj2kConfig {
         xy_levels,
         reversible,
         progression: progression.to_owned(),
         index,
+        precincts: precincts.map(|pairs| pairs.into_iter().map(|[w, h]| [w.0, h.0]).collect()),
     };
     let sample_type = sample_type(dtype)?;
     // Release the GIL for the CPU-bound encode: the zarr codec calls this

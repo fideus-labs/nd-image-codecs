@@ -26,6 +26,7 @@ import pytest
 jsonschema = pytest.importorskip("jsonschema")
 
 from conftest import REPO  # noqa: E402
+from nd_image_codecs._precincts import check_precincts  # noqa: E402
 
 SPEC = REPO / "spec" / "codecs"
 VENDOR = REPO / "spec" / "vendor"
@@ -105,6 +106,27 @@ REJECTED = [
     # Out-of-range values.
     ("htj2k", {"name": "htj2k", "configuration": {"xy_levels": 40}}),
     ("htj2k", {"name": "htj2k", "configuration": {"progression": "SNAKE"}}),
+    # htj2k precincts: a non-empty list of [width, height] pairs of powers of
+    # two up to 32768, a side of 1 only in the first (coarsest) entry.
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": []}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": None}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [256, 256]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[256]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[256, 256, 256]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[3, 256]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[0, 256]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[256, 65536]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[256.5, 256]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [["256", "256"]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[64, 64], [1, 64]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[64, 64]] * 34}}),
+    # A lone pair repeats for every resolution, so a side of 1 in it needs an
+    # explicit xy_levels of 0 (the default is 5), which takes one pair at most.
+    ("htj2k", {"name": "htj2k", "configuration": {"precincts": [[1, 1]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"xy_levels": 1, "precincts": [[1, 64]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"xy_levels": 32, "precincts": [[1, 1]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"xy_levels": 0, "precincts": [[1, 1], [2, 2]]}}),
+    ("htj2k", {"name": "htj2k", "configuration": {"xy_levels": 0, "precincts": [[8, 8]] * 2}}),
     ("zfp", {"name": "zfp", "configuration": {"mode": "fixed_precision", "precision": -1}}),
     # The nd_lift version gate, and lifting kinds without levels.
     ("nd_lift", {"name": "nd_lift", "configuration": {"version": "0.2", "transforms": []}}),
@@ -125,6 +147,54 @@ REJECTED = [
 def test_schemas_reject_what_the_codecs_reject(name: str, codec: dict) -> None:
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(codec, schema_for(name))
+
+
+#: ``(xy_levels, precincts)`` the codecs and the ``htj2k`` schema must both
+#: accept; ``None`` omits ``xy_levels``, which then defaults to 5. The schema
+#: relates the list to ``xy_levels`` only for a lone pair, the one case the
+#: repeat rule makes depend on it; the length bound of ``xy_levels + 1``
+#: entries, which would take a branch per level count, is the codecs' alone.
+ACCEPTED_PRECINCTS = [
+    (32, [[256, 256]]),
+    (32, [[128, 128], [256, 256]]),
+    (32, [[64, 128]]),
+    (32, [[1, 1], [2, 2], [4, 8], [32768, 32768]]),
+    (32, [[2, 2]] * 33),
+    (0, [[1, 1]]),
+    (0, [[1, 64]]),
+    (0, [[256, 256]]),
+    (None, [[1, 1], [2, 2]]),
+    (None, [[2, 2]]),
+    (5, [[1, 1], [2, 2]]),
+]
+
+
+@pytest.mark.parametrize(
+    ("xy_levels", "precincts"), ACCEPTED_PRECINCTS, ids=range(len(ACCEPTED_PRECINCTS))
+)
+def test_the_htj2k_schema_accepts_valid_precincts(xy_levels: int | None, precincts: list) -> None:
+    check_precincts(precincts, 5 if xy_levels is None else xy_levels)
+    configuration = {"precincts": precincts}
+    if xy_levels is not None:
+        configuration["xy_levels"] = xy_levels
+    jsonschema.validate({"name": "htj2k", "configuration": configuration}, schema_for("htj2k"))
+
+
+#: The ``htj2k`` configurations above that the schema rejects for their ``precincts``.
+REJECTED_PRECINCTS = [
+    codec["configuration"]
+    for name, codec in REJECTED
+    if name == "htj2k" and "precincts" in codec["configuration"]
+]
+
+
+@pytest.mark.parametrize(
+    "configuration", REJECTED_PRECINCTS, ids=range(len(REJECTED_PRECINCTS))
+)
+def test_the_codecs_refuse_the_rejected_precincts(configuration: dict) -> None:
+    """The schema's precinct refusals are the codecs' too, the lone-pair rule above all."""
+    with pytest.raises(ValueError):
+        check_precincts(configuration["precincts"], configuration.get("xy_levels", 5))
 
 
 def test_every_staged_codec_has_a_readme() -> None:

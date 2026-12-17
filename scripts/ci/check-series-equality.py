@@ -66,6 +66,10 @@ def series_args(case: dict) -> list[str]:
         args += ["--lift", opts["lift"]]
     if "xy_levels" in opts:
         args += ["--xy-levels", str(opts["xy_levels"])]
+    if "precincts" in opts:
+        # `[[w, h], ...]` -> `WxH,WxH`. An empty list becomes an empty value, which the
+        # argument parser refuses before the builder can: either way the case errors.
+        args += ["--precincts", ",".join(f"{w}x{h}" for w, h in opts["precincts"])]
     if opts.get("reversible") is False:
         args.append("--lossy")
     if "delta_backend" in opts:
@@ -106,6 +110,7 @@ const toOpts = (raw = {{}}) => {{
   if (raw.remove_decorrelate !== undefined) o.removeDecorrelate = raw.remove_decorrelate;
   if (raw.lift !== undefined) o.lift = raw.lift;
   if (raw.xy_levels !== undefined) o.xyLevels = raw.xy_levels;
+  if (raw.precincts !== undefined) o.precincts = raw.precincts;
   if (raw.reversible !== undefined) o.reversible = raw.reversible;
   if (raw.delta_backend !== undefined) o.deltaBackend = raw.delta_backend;
   if (raw.zfp_rate !== undefined) o.zfpRate = raw.zfp_rate;

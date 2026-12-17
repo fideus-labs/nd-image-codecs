@@ -104,7 +104,16 @@ const thumb = await codec.decode(new Uint8Array(await res.arrayBuffer()));
 | `thumbnail` | Low-resolution packet prefix | Grid views, previews |
 | `thumbnail-3d` | Low-res packets of each group's low-pass planes | Volume preview (x, y **and** z downsampled) |
 | `plane --z K` | One plane's codestream via the coefficient-plane index | Single-slice view of an nd-lift-ht chunk |
-| `region --rect … --level L` | Precinct-aligned packet subset | Deep-zoom viewport |
+| `region --rect … --level L` | The packets of the precincts the rectangle touches, at resolutions `0..=L` | Deep-zoom viewport |
+
+A `region` plan is only as tight as the stream's precincts. By default each
+resolution is one precinct, and the plan is then the whole of resolutions
+`0..=L`. Write the data with the `precincts` option
+([Zarr & OME-Zarr](./zarr.md#precincts-for-stores-read-by-region)), or
+`ndic compress --precincts`, and the plan holds only the precincts under the
+viewport: on a 2048×2048 plane with 256×256 precincts, 4.5 % of the stream for
+a 256×256 viewport at full resolution
+([measurements](../architecture/range-access.md#precincts-measured-guidance-for-region-plans)).
 
 ## How 3D thumbnails work
 
