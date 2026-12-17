@@ -7,6 +7,9 @@ rustc-ice-*.txt
 .pixi/
 pixi.lock
 
+# JetBrains IDE folders
+.idea/
+
 # Python
 __pycache__/
 *.egg-info/

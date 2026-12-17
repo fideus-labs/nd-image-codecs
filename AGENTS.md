@@ -19,6 +19,24 @@ this is a deliberate IP choice. The `htj2k` codec emits only conforming JPEG
 of 0.1.0; read the architecture page for the component you are touching before
 implementing anything.
 
+## API stability (v0.x)
+
+The project is in its v0.x release cycle, so breaking changes to the public
+API (the Rust crates, the Python and TypeScript bindings and the `ndic` CLI)
+are expected between releases. The API's final shape matters more than keeping
+today's callers working. Keep compatibility only where it is free: where the
+change, designed from scratch today, would leave old calls working anyway, as
+when a new parameter has a default that is the right one regardless. Anything
+that exists only to keep an old shape alive (a deprecated alias, a shim
+function, a re-export of an old path, a compatibility flag, old and new code
+paths side by side) is not free however short it is, and is added only when
+the task asks for it. Make the change the design calls for, update every
+caller in the tree (including the Python and TypeScript mirrors of
+`codec_series`), and mark the break in the commit with a `!` and a
+`BREAKING CHANGE:` footer
+([./docs/development/commits.md](./docs/development/commits.md)) so it reaches
+the changelog.
+
 ## Crates
 
 | Crate | Read |
