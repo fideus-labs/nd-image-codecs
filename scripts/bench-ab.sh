@@ -77,8 +77,11 @@ while [[ $# -gt 0 ]]; do
 done
 
 if $fabro; then
-  # A fork starts without .fidfab/; fidfab-state brings back what its checkpoint had.
-  [[ -f .fidfab/run.env ]] || fidfab-state restore >&2 || true
+  # A fork starts without .fidfab/, and its stages run no hook that saves it. As the stage
+  # starts, fidfab-state brings back what its checkpoint had and notes the checkpoint before
+  # it, as fidfab's own helpers do. An image older than `stage` refuses it: then restore, as
+  # before. All of it on stderr, since the last line of stdout is the label.
+  fidfab-state stage >&2 || [[ -f .fidfab/run.env ]] || fidfab-state restore >&2 || true
   # shellcheck disable=SC1091
   [[ -f .fidfab/run.env ]] && . .fidfab/run.env
   mkdir -p .fidfab/reviews
