@@ -9,8 +9,8 @@
  #   fabro run fideus-labs/fidfab:small --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -45,24 +45,25 @@
- steward_gate = "true"
+@@ -55,24 +55,25 @@
+ steward_auto = ""
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -79,8 +79,8 @@
  #   fabro run fideus-labs/fidfab:medium --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -45,24 +45,25 @@
- steward_gate = "true"
+@@ -55,24 +55,25 @@
+ steward_auto = ""
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -149,8 +149,8 @@
  #   fabro run fideus-labs/fidfab:large --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -45,24 +45,25 @@
- steward_gate = "true"
+@@ -55,24 +55,25 @@
+ steward_auto = ""
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -196,8 +196,8 @@
  #   fabro run fideus-labs/fidfab:verify --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -45,24 +45,25 @@
- steward_gate = "true"
+@@ -55,24 +55,25 @@
+ steward_auto = ""
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
