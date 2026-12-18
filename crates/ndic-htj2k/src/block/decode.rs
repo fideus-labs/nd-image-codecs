@@ -295,21 +295,21 @@ fn decode_with(
         clean: &bufs.clean,
         off: 0,
         p,
-        stride,
-        width,
         mmsbp2,
     };
 
     for qy in 1..=quad_rows {
         // Step 2 decodes quad row qy - 1 while step 1 decodes quad row qy, when there is one.
         let y = (qy - 1) * 2;
+        // Bound both rows once. The last row may end before the stride padding.
+        let (top, tail) = out[y * stride..].split_at_mut(width);
         let mut r = MsRow {
             sp: 0,
             vp: 0,
-            dp: y * stride,
+            top,
             x: 0,
             prev_v_n: 0,
-            bottom: y + 1 < height,
+            bottom: (y + 1 < height).then(|| &mut tail[stride - width..stride]),
         };
         let (done, rest) = scratch.split_at_mut(qy * sstr);
         let above = &done[(qy - 1) * sstr..];
@@ -323,9 +323,9 @@ fn decode_with(
                     &mut vlc, vlc_clean, &mut mel, &mut run, above, row, &mut c_q, idx, x, width,
                 );
                 if qy == 1 {
-                    ms_pair::<true>(&mut ms, &mut r, above, out, v_n_scratch)?;
+                    ms_pair::<true>(&mut ms, &mut r, above, v_n_scratch)?;
                 } else {
-                    ms_pair::<false>(&mut ms, &mut r, above, out, v_n_scratch)?;
+                    ms_pair::<false>(&mut ms, &mut r, above, v_n_scratch)?;
                 }
                 idx += 4;
                 x += 4;
@@ -334,9 +334,9 @@ fn decode_with(
             // The last quad row has no step 1 partner.
             while r.x < width {
                 if qy == 1 {
-                    ms_pair::<true>(&mut ms, &mut r, above, out, v_n_scratch)?;
+                    ms_pair::<true>(&mut ms, &mut r, above, v_n_scratch)?;
                 } else {
-                    ms_pair::<false>(&mut ms, &mut r, above, out, v_n_scratch)?;
+                    ms_pair::<false>(&mut ms, &mut r, above, v_n_scratch)?;
                 }
             }
         }
@@ -609,31 +609,29 @@ fn vlc_pair(
     row[idx + 3] = to_u16((uvlc_entry >> 3) + (tmp >> len0));
 }
 
-/// Step 2's decoder state: the unstuffed `MagSgn` bits and the geometry every quad shares.
+/// Step 2's decoder state: the unstuffed `MagSgn` bits and the precision every quad shares.
 struct MagSgn<'a> {
     clean: &'a [u8],
     /// Bit offset of the next sample's magnitude and sign.
     off: u32,
     p: u32,
-    stride: usize,
-    width: usize,
     mmsbp2: u32,
 }
 
 /// Step 2's position within one quad row.
-struct MsRow {
+struct MsRow<'a> {
     /// Entry of the next quad in the row's scratch.
     sp: usize,
     /// Column pair of the next quad in `v_n_scratch`.
     vp: usize,
-    /// Output index of the next quad's top-left sample.
-    dp: usize,
+    /// Output samples without stride padding.
+    top: &'a mut [u32],
     /// Column of the next quad.
     x: usize,
     /// `v_n` of the previous quad's bottom-right sample.
     prev_v_n: u32,
-    /// Whether the row has a bottom sample row inside the block.
-    bottom: bool,
+    /// Absent on the last quad row of an odd-height block.
+    bottom: Option<&'a mut [u32]>,
 }
 
 /// Decodes one sample; returns (value, `v_n`), both zero when its rho bit is clear. Bits are
@@ -663,13 +661,12 @@ fn decode_sample(ms: &mut MagSgn<'_>, inf: u32, bit: u32, u_q: u32) -> (u32, u32
 #[allow(clippy::inline_always)] // inlined into the fused step loop beside step 1
 fn ms_pair<const INITIAL: bool>(
     ms: &mut MagSgn<'_>,
-    r: &mut MsRow,
+    r: &mut MsRow<'_>,
     row: &[u16],
-    out: &mut [u32],
     v_n_scratch: &mut [u32],
 ) -> Result<()> {
     for _ in 0..2 {
-        if r.x >= ms.width {
+        if r.x >= r.top.len() {
             break;
         }
         let inf = u32::from(row[r.sp]);
@@ -690,28 +687,26 @@ fn ms_pair<const INITIAL: bool>(
         }
 
         let (val, _) = decode_sample(ms, inf, 0, u_q);
-        out[r.dp] = val;
+        r.top[r.x] = val;
         let (val, v_n) = decode_sample(ms, inf, 1, u_q);
-        if r.bottom {
-            out[r.dp + ms.stride] = val;
+        if let Some(bottom) = &mut r.bottom {
+            bottom[r.x] = val;
         }
         v_n_scratch[r.vp] = r.prev_v_n | v_n;
         r.prev_v_n = 0;
-        r.dp += 1;
         r.x += 1;
-        if r.x >= ms.width {
+        if r.x >= r.top.len() {
             r.vp += 1;
             break;
         }
 
         let (val, _) = decode_sample(ms, inf, 2, u_q);
-        out[r.dp] = val;
+        r.top[r.x] = val;
         let (val, v_n) = decode_sample(ms, inf, 3, u_q);
-        if r.bottom {
-            out[r.dp + ms.stride] = val;
+        if let Some(bottom) = &mut r.bottom {
+            bottom[r.x] = val;
         }
         r.prev_v_n = v_n;
-        r.dp += 1;
         r.x += 1;
         r.sp += 2;
         r.vp += 1;

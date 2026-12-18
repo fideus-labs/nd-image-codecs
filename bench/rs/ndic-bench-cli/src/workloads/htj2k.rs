@@ -184,6 +184,16 @@ fn ht_encode(config: &BenchConfig) -> BenchOutput {
     )
 }
 
+// Odd dimensions leave partial quads at both edges.
+fn ht_decode_odd(config: &BenchConfig) -> BenchOutput {
+    decode_lane(
+        config,
+        &synthetic_plane(255, 255),
+        (255, 255),
+        SampleType::U16,
+    )
+}
+
 fn ht_decode(config: &BenchConfig) -> BenchOutput {
     decode_lane(
         config,
@@ -253,6 +263,7 @@ inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_4097x1", dwt97_row)
 inventory::submit! { BenchEntry::new("transform", "dwt97_fwd_2048", dwt97_fwd) }
 inventory::submit! { BenchEntry::new("htj2k", "odd_encode_255", ht_encode_odd) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_encode_1024", ht_encode) }
+inventory::submit! { BenchEntry::new("htj2k", "odd_decode_255", ht_decode_odd) }
 inventory::submit! { BenchEntry::new("htj2k", "plane_decode_1024", ht_decode) }
 inventory::submit! { BenchEntry::new("htj2k", "labels_encode_1024", ht_encode_labels) }
 inventory::submit! { BenchEntry::new("htj2k", "labels_decode_1024", ht_decode_labels) }
