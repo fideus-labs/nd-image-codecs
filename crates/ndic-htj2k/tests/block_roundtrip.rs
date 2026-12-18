@@ -136,6 +136,37 @@ fn roundtrips_dense_and_sparse_64x64() {
     assert_roundtrip(&sparse, 64, 64, 16);
 }
 
+#[test]
+fn empty_quads_clear_reused_output_and_preserve_neighbor_context() {
+    // A large bottom-right value affects the next row across an empty quad.
+    let mut coeffs = [0; 21];
+    coeffs[7 + 1] = 511;
+    coeffs[14..].copy_from_slice(&[0, 0, 3, -4, 0, 0, 1]);
+    let samples: Vec<_> = coeffs
+        .iter()
+        .map(|&v| coeff_to_sign_magnitude(v, 21))
+        .collect();
+    let coded = encode_block(&samples, 7, 3, 7, 9).unwrap();
+    let mut out = [u32::MAX; 21];
+    decode_block(
+        &coded,
+        &mut out,
+        7,
+        3,
+        7,
+        9,
+        &BlockPasses::cleanup_only(coded.len()),
+        false,
+    )
+    .unwrap();
+    for (got, want) in out.into_iter().zip(coeffs) {
+        assert_eq!(sign_magnitude_to_coeff(got, 21), want);
+        if want == 0 {
+            assert_eq!(got, 0);
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
 
