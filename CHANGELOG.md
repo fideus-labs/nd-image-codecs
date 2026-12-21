@@ -27,6 +27,13 @@
 - **zarr**: the Rust `numcodecs.delta` reads a `-0.0` at the start of a float chunk back
   as `-0.0`, as numcodecs does, instead of `+0.0`, and a signalling NaN there as it is
   instead of quieted
+- **ts**: the zarrita `transpose` adapter writes a signalling NaN as it is, a `bool`
+  chunk's values, and fixed-width string chunks (`|S`, `<U`) at all; it copied each
+  element by index through a JavaScript number, which quieted the NaN and, since
+  zarrita's `BoolArray` has no indexed elements, wrote a `bool` chunk as all `false`,
+  and it allocated a string chunk without its characters per element, which threw.
+  The zarrita `numcodecs.delta` adapter, which copied a chunk's first element the same
+  way, keeps a signalling NaN there in a `float32` chunk, both ways, as numcodecs does
 
 ## v0.4.0 (2026-12-17)
 
