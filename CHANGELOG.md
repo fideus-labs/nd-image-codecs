@@ -24,6 +24,9 @@
 ### 🐛 Bug Fixes
 
 - **zarr**: leave the delta out of nd-delta for floats, which it did not store exactly
+- **zarr**: the Rust `numcodecs.delta` reads a `-0.0` at the start of a float chunk back
+  as `-0.0`, as numcodecs does, instead of `+0.0`, and a signalling NaN there as it is
+  instead of quieted
 
 ## v0.4.0 (2026-12-17)
 

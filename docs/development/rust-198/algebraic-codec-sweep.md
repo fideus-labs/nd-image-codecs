@@ -137,8 +137,8 @@ arithmetic operator, then a read of each hit.
 | --- | --- | --- |
 | `quant.rs:219-222`, `irrev_delta` | Strict and algebraic are **bit-identical over the entire input domain** — all 262 144 (`v` × band) cases, 0 differing, 0 ulps | Not converted |
 | `quant.rs`, read-path dequantization | **Does not exist.** `ndic-codestream/src/` has no float token outside `quant.rs`; dequantization is `shift = 31 - k_max`, an integer shift | Nothing to convert |
-| `delta_codec.rs:153`, `delta_float!` diff | Bit-identical, no speedup | Not converted |
-| `delta_codec.rs:163`, `delta_float!` cumsum | Bit-identical, no speedup, does not vectorize | Not converted |
+| `delta_codec.rs:161`, `delta_float!` diff | Bit-identical, no speedup | Not converted |
+| `delta_codec.rs:174`, `delta_float!` cumsum | Bit-identical, no speedup, does not vectorize | Not converted |
 | `series.rs:109` | `zfp_rate: Option<f64>` is a struct field serialized to JSON — no arithmetic in the file | Nothing to convert |
 | `zfp_codec.rs:353` | `rate: f64` is a parameter forwarded to `BrickIndex::fixed_rate`; downstream size math is `u64`/`usize` | Nothing to convert |
 | `ndic-zfp/src/chunk.rs:588-589` | `(v as f32) / 3.0` inside `#[cfg(test)]` — a fixture generator feeding the pinned checksums | Not converted |
@@ -204,6 +204,14 @@ That is a property of the format being mirrored, not a defect: `diff` rounds, an
 only undoes that rounding where the partial sums are exactly representable. Which is
 precisely the regime `delta_zarrs.rs`'s `|i| i as f32` fixture lives in — one more reason
 a green run of that test proves nothing about drift.
+:::
+
+:::{note} Since issue #48
+For that reason the `codec_series` builder no longer emits `numcodecs.delta` for `float32`
+or `float64`; `delta_float!` remains to read the stores written before. The
+`|i| i as f32` fixture is gone from `delta_zarrs.rs`, and
+`float_delta_rounds_as_numcodecs_does` now pins the float output to numcodecs' bit for
+bit, on inputs whose differences round.
 :::
 
 ## The `ndic-zfp` boundary

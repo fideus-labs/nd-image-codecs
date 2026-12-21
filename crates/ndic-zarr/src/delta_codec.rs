@@ -164,11 +164,15 @@ macro_rules! delta_float {
                     chunk.copy_from_slice(&enc.to_le_bytes());
                 }
             },
+            // The first element is copied, as NumPy's cumsum does: `0.0 + -0.0`
+            // would read a leading `-0.0` back as `+0.0`.
             cumsum: |bytes| {
                 let mut acc: $t = 0.0;
+                let mut first = true;
                 for chunk in bytes.chunks_exact_mut(std::mem::size_of::<$t>()) {
                     let v = <$t>::from_le_bytes(chunk.try_into().unwrap());
-                    acc += v;
+                    acc = if first { v } else { acc + v };
+                    first = false;
                     chunk.copy_from_slice(&acc.to_le_bytes());
                 }
             },

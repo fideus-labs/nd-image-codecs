@@ -6,11 +6,13 @@
 //! sub-chunk reads, and refusal of unsupported configurations.
 #![cfg(feature = "zarrs")]
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
 use zarrs::array::codec::api::{
-    ArrayToArrayCodecTraits, ArrayToBytesCodecTraits, BytesToBytesCodecTraits, Codec,
+    ArrayBytes, ArrayToArrayCodecTraits, ArrayToBytesCodecTraits, BytesToBytesCodecTraits, Codec,
+    CodecOptions,
 };
 use zarrs::array::{Array, ArrayBuilder, DataType, Element, ElementOwned, FillValue, data_type};
 use zarrs::metadata::v3::MetadataV3;
@@ -170,6 +172,86 @@ fn float_series_reads_back_bit_for_bit() {
     #[allow(clippy::cast_possible_truncation)]
     roundtrip_by::<f32, _>("float32", |i| awkward_float(i) as f32, |v| v.to_bits());
     roundtrip_by::<f64, _>("float64", awkward_float, |v| v.to_bits());
+}
+
+/// Encode and decode `input` (little-endian elements) through a bare `numcodecs.delta` of
+/// `dtype` on an array of `dtype_name`, giving the encoded and the decoded bytes.
+fn delta_through(dtype: &str, dtype_name: &str, input: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let Codec::ArrayToArray(codec) = codec_from_json(json!({
+        "name": "numcodecs.delta",
+        "configuration": { "dtype": dtype }
+    }))
+    .expect("registered") else {
+        panic!("numcodecs.delta is an array-to-array codec");
+    };
+    let (data_type, width) = named_data_type(dtype_name);
+    let fill_value = FillValue::new(vec![0u8; width]);
+    let options = CodecOptions::default();
+    let shape = [NonZeroU64::new((input.len() / width) as u64).unwrap()];
+    let encoded = codec
+        .encode(
+            ArrayBytes::from(input.to_vec()),
+            &shape,
+            &data_type,
+            &fill_value,
+            &options,
+        )
+        .expect("encode")
+        .into_fixed()
+        .expect("fixed-size elements")
+        .into_owned();
+    let decoded = codec
+        .decode(
+            ArrayBytes::from(encoded.clone()),
+            &shape,
+            &data_type,
+            &fill_value,
+            &options,
+        )
+        .expect("decode")
+        .into_fixed()
+        .expect("fixed-size elements")
+        .into_owned();
+    (encoded, decoded)
+}
+
+#[test]
+fn float_delta_rounds_as_numcodecs_does() {
+    // The codec keeps its float path to read the stores that carry it, with numcodecs' own
+    // arithmetic, which is why the builder no longer emits it: `1.0 - 1e8` rounds to `-1e8` in
+    // `f32` (`1.0 - 1e17` in `f64`), so the running sum reads the `1.0` back as `0.0` and every
+    // later value is off by one. The expected values are numcodecs 0.17.1's, compared as bytes
+    // so that the sign of a zero counts: like NumPy's cumsum, the decode copies a leading `-0.0`
+    // rather than adding it to `0.0`.
+    let f4 = |values: &[f32]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    let f8 = |values: &[f64]| -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() };
+    assert_eq!(
+        delta_through("<f4", "float32", &f4(&[1.0e8, 1.0, 0.5, -3.25])),
+        (
+            f4(&[1.0e8, -1.0e8, -0.5, -3.75]),
+            f4(&[1.0e8, 0.0, -0.5, -4.25])
+        )
+    );
+    assert_eq!(
+        delta_through("<f4", "float32", &f4(&[-0.0, 2.0])),
+        (f4(&[-0.0, 2.0]), f4(&[-0.0, 2.0]))
+    );
+    assert_eq!(
+        delta_through("<f8", "float64", &f8(&[1.0e17, 1.0, 0.5, -3.25])),
+        (
+            f8(&[1.0e17, -1.0e17, -0.5, -3.75]),
+            f8(&[1.0e17, 0.0, -0.5, -4.25])
+        )
+    );
+    assert_eq!(
+        delta_through("<f8", "float64", &f8(&[-0.0, 2.0])),
+        (f8(&[-0.0, 2.0]), f8(&[-0.0, 2.0]))
+    );
+    // Copied, a leading signalling NaN keeps its bits both ways, as in numcodecs. The next
+    // element is arithmetic on a NaN, whose bits nothing pins.
+    let snan = f4(&[f32::from_bits(0x7f80_0123), 1.5]);
+    let (encoded, decoded) = delta_through("<f4", "float32", &snan);
+    assert_eq!((&encoded[..4], &decoded[..4]), (&snan[..4], &snan[..4]));
 }
 
 #[test]

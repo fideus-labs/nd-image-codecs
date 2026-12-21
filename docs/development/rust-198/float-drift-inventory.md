@@ -181,6 +181,17 @@ act on it, and Phase 04 measured no speed to buy it back.
 **Verdict:** the fixture is not evidence of anything. Do not treat a green `delta_zarrs`
 as a drift check. See the "must not change" ruling in the site table below.
 
+:::{note} Since issue #48
+The `codec_series` builder no longer emits `numcodecs.delta` for `float32` or `float64`,
+so `delta_float!` runs only when reading a store written before that change. The
+`|i| i as f32` fixture above is gone from `delta_zarrs.rs`; in its place
+`float_delta_rounds_as_numcodecs_does` compares the codec's output bit for bit with
+numcodecs' on inputs whose differences round, so a change to this arithmetic now fails a
+test. That test also found one place where parity was missing: the cumsum added the first
+element to `0.0`, which reads a leading `-0.0` back as `+0.0`. It now copies that element,
+as NumPy's cumsum does.
+:::
+
 (the-97-path-is-not-wired-up)=
 ### The 9/7 path is not wired up
 
@@ -227,8 +238,8 @@ Classification: **hot** = worth changing, **cold** = config/report/format, not w
 
 | File | Function | Line | Expression | Loop shape | Feeds a bit-exact assertion? | Class |
 | --- | --- | --- | --- | --- | --- | --- |
-| `crates/ndic-zarr/src/delta_codec.rs` | `delta_float!` cumsum | 163 | `acc += v` | **Prefix scan** over the whole chunk — every partial sum is stored, so it does not reassociate (corrected in Phase 04; first recorded here as a carried reduction) | Yes — `delta_zarrs.rs` `assert_eq!`, and `numcodecs.delta` byte parity | **exactness-critical — DO NOT CHANGE** |
-| `crates/ndic-zarr/src/delta_codec.rs` | `delta_float!` diff | 153 | `v - prev` | Sequential, one-step carried | Yes — same | **exactness-critical — DO NOT CHANGE** |
+| `crates/ndic-zarr/src/delta_codec.rs` | `delta_float!` cumsum | 174 | `acc + v` | **Prefix scan** over the whole chunk — every partial sum is stored, so it does not reassociate (corrected in Phase 04; first recorded here as a carried reduction) | Yes — `delta_zarrs.rs` `assert_eq!`, and `numcodecs.delta` byte parity | **exactness-critical — DO NOT CHANGE** |
+| `crates/ndic-zarr/src/delta_codec.rs` | `delta_float!` diff | 161 | `v - prev` | Sequential, one-step carried | Yes — same | **exactness-critical — DO NOT CHANGE** |
 | `crates/ndic-htj2k/src/dwt/mod.rs` | `lift_97` | 118 | `high[i] += coeff * (l + r)` | Elementwise over `nh`, no reduction | No — unreachable | hot *shape*, **unreachable** |
 | `crates/ndic-htj2k/src/dwt/mod.rs` | `lift_97` | 125 | `low[i] += coeff * (l + r)` | Elementwise over `nl`, no reduction | No — unreachable | hot *shape*, **unreachable** |
 | `crates/ndic-htj2k/src/dwt/mod.rs` | `syn_97_1d` | 315–318 | `-ALPHA`, `-BETA`, `-GAMMA`, `-DELTA` | Const negation, 4× per call | No | cold (exact under IEEE; sign flip is lossless) |
