@@ -3,7 +3,10 @@
 
 extern crate alloc;
 
+use alloc::boxed::Box;
+use alloc::collections::BinaryHeap;
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 
 use ndic_htj2k::dwt::level_dims;
 
@@ -181,53 +184,89 @@ pub fn packet_sequence(
     grid: impl Fn(u8) -> (usize, usize),
     exp: impl Fn(u8) -> (u8, u8),
 ) -> Vec<(usize, u8, usize, usize)> {
-    let mut order = Vec::new();
-    // Resolution-major raster of each resolution's precincts, with component inside or outside
-    // the position loop.
-    for r in 0..=levels {
-        let (npx, npy) = grid(r);
-        if progression == 2 {
-            // RPCL: resolution, position, component.
-            for py in 0..npy {
-                for px in 0..npx {
-                    for c in 0..ncomps {
-                        order.push((c, r, px, py));
-                    }
-                }
-            }
-        } else {
-            // LRCP/RLCP with one layer: resolution, component, position. PCRL/CPRL are sorted
-            // below.
-            for c in 0..ncomps {
-                for py in 0..npy {
-                    for px in 0..npx {
-                        order.push((c, r, px, py));
-                    }
-                }
-            }
-        }
-    }
-    let origin = |r: u8, px: usize, py: usize| {
-        let (ppx, ppy) = exp(r);
-        let scale = |pp: u8| u32::from(pp) + u32::from(levels - r);
-        (
-            (py as u64) << scale(ppy).min(63),
-            (px as u64) << scale(ppx).min(63),
-        )
-    };
-    match progression {
-        // PCRL: position, component, resolution.
-        3 => order.sort_by_key(|&(c, r, px, py)| (origin(r, px, py), c, r)),
-        // CPRL: component, position, resolution.
-        4 => order.sort_by_key(|&(c, r, px, py)| (c, origin(r, px, py), r)),
-        _ => {}
-    }
-    order
+    packet_visits(progression, ncomps, levels, grid, exp).collect()
 }
 
-/// Effective code-block size within a resolution: the nominal size is
-/// halved at resolutions above 0 no further than the precinct allows; with
-/// maximal precincts only the nominal size applies (T.800 §B.7).
+/// [`packet_sequence`] one packet at a time: the same packets in the same order, generated as
+/// they are visited, so a reader that stops early never holds the packets it does not reach.
+///
+/// The position-major orders merge the raster of each component's resolutions by precinct
+/// origin, holding one pending packet per component and resolution. A raster runs through
+/// origins in increasing order and no two packets share a sort key, so the merge visits them
+/// in sorted order.
+pub fn packet_visits<'a>(
+    progression: u8,
+    ncomps: usize,
+    levels: u8,
+    grid: impl Fn(u8) -> (usize, usize) + 'a,
+    exp: impl Fn(u8) -> (u8, u8),
+) -> Box<dyn Iterator<Item = (usize, u8, usize, usize)> + 'a> {
+    if !matches!(progression, 3 | 4) {
+        // Resolution-major raster of each resolution's precincts, with component inside
+        // (RPCL: resolution, position, component) or outside (LRCP/RLCP with one layer:
+        // resolution, component, position) the position loop.
+        let rpcl = progression == 2;
+        return Box::new((0..=levels).flat_map(move |r| {
+            let (npx, npy) = grid(r);
+            let [n0, n1, n2] = if rpcl {
+                [npy, npx, ncomps]
+            } else {
+                [ncomps, npy, npx]
+            };
+            (0..n0).flat_map(move |i| {
+                (0..n1).flat_map(move |j| {
+                    (0..n2).map(move |k| if rpcl { (k, r, j, i) } else { (i, r, k, j) })
+                })
+            })
+        }));
+    }
+    // The reference-grid shifts of each resolution's precinct origins.
+    let shifts: Vec<(u32, u32)> = (0..=levels)
+        .map(|r| {
+            let (ppx, ppy) = exp(r);
+            let scale = |pp: u8| (u32::from(pp) + u32::from(levels - r)).min(63);
+            (scale(ppx), scale(ppy))
+        })
+        .collect();
+    let grids: Vec<(usize, usize)> = (0..=levels).map(&grid).collect();
+    let pcrl = progression == 3;
+    // PCRL: position, component, resolution. CPRL: component, position, resolution.
+    let key = move |(c, r, px, py): (usize, u8, usize, usize)| {
+        let (sx, sy) = shifts[usize::from(r)];
+        let (oy, ox) = ((py as u64) << sy, (px as u64) << sx);
+        let (c, r) = (c as u64, u64::from(r));
+        if pcrl { (oy, ox, c, r) } else { (c, oy, ox, r) }
+    };
+    let mut pending: BinaryHeap<_> = (0..ncomps)
+        .flat_map(|c| (0..=levels).map(move |r| (c, r, 0, 0)))
+        .filter(|&(_, r, _, _)| grids[usize::from(r)].0 > 0 && grids[usize::from(r)].1 > 0)
+        .map(|packet| Reverse((key(packet), packet)))
+        .collect();
+    Box::new(core::iter::from_fn(move || {
+        let Reverse((_, packet)) = pending.pop()?;
+        let (c, r, px, py) = packet;
+        let (npx, npy) = grids[usize::from(r)];
+        let next = if px + 1 < npx {
+            (c, r, px + 1, py)
+        } else {
+            (c, r, 0, py + 1)
+        };
+        if next.3 < npy {
+            pending.push(Reverse((key(next), next)));
+        }
+        Some(packet)
+    }))
+}
+
+/// Effective code-block size within a resolution: the nominal size, capped
+/// at the precinct size in band coordinates (T.800 §B.7), which above
+/// resolution 0 is half the precinct size the resolution is partitioned by.
+/// A maximal precinct therefore leaves the nominal size, and a precinct
+/// smaller than the block shrinks the block to fit it.
+///
+/// `(ppx, ppy)` are the precinct exponents in resolution coordinates and
+/// must be at least 1 when `res > 0`. `Cod::parse` guarantees that for the
+/// reader and `ndic_core::precinct_exponents` for the writer.
 #[must_use]
 pub fn effective_cb(cbw: usize, cbh: usize, ppx: u8, ppy: u8, res: u8) -> (usize, usize) {
     // Precinct size in band coordinates is halved for res > 0.
@@ -306,6 +345,162 @@ mod tests {
                 (0, 2, 2, 0)
             ]
         );
+    }
+
+    #[test]
+    fn position_major_orders_with_per_resolution_precincts() {
+        // A 16 x 8 plane with two levels and precincts of 4 x 4, 4 x 4 and 8 x 8. Resolutions
+        // are 4 x 2, 8 x 4 and 16 x 8, so the grids are 1 x 1, 2 x 1 and 2 x 1. A precinct's
+        // origin on the reference grid is its index scaled by `2^(PP + levels - r)`:
+        //   r0 (0,0) -> x 0
+        //   r1 (0,0) -> x 0     r1 (1,0) -> x 1 * 2^(2 + 1) = 8
+        //   r2 (0,0) -> x 0     r2 (1,0) -> x 1 * 2^(3 + 0) = 8
+        let grid = |r: u8| {
+            let (ppx, ppy) = [(2, 2), (2, 2), (3, 3)][usize::from(r)];
+            precinct_grid(16, 8, 2, r, ppx, ppy)
+        };
+        let exp = |r: u8| [(2, 2), (2, 2), (3, 3)][usize::from(r)];
+        assert_eq!([grid(0), grid(1), grid(2)], [(1, 1), (2, 1), (2, 1)]);
+
+        // PCRL: position, then component, then resolution.
+        assert_eq!(
+            packet_sequence(3, 2, 2, grid, exp),
+            [
+                (0, 0, 0, 0),
+                (0, 1, 0, 0),
+                (0, 2, 0, 0),
+                (1, 0, 0, 0),
+                (1, 1, 0, 0),
+                (1, 2, 0, 0),
+                (0, 1, 1, 0),
+                (0, 2, 1, 0),
+                (1, 1, 1, 0),
+                (1, 2, 1, 0),
+            ]
+        );
+        // CPRL: component, then position, then resolution.
+        assert_eq!(
+            packet_sequence(4, 2, 2, grid, exp),
+            [
+                (0, 0, 0, 0),
+                (0, 1, 0, 0),
+                (0, 2, 0, 0),
+                (0, 1, 1, 0),
+                (0, 2, 1, 0),
+                (1, 0, 0, 0),
+                (1, 1, 0, 0),
+                (1, 2, 0, 0),
+                (1, 1, 1, 0),
+                (1, 2, 1, 0),
+            ]
+        );
+
+        // Rows come before columns. A 4 x 8 plane, one level, 2 x 2 precincts at resolution 0
+        // (2 x 4, a 1 x 2 grid) and 4 x 4 at resolution 1 (4 x 8, a 1 x 2 grid). Origins:
+        //   r0 (0,0) -> y 0     r0 (0,1) -> y 1 * 2^(1 + 1) = 4
+        //   r1 (0,0) -> y 0     r1 (0,1) -> y 1 * 2^(2 + 0) = 4
+        let grid = |r: u8| precinct_grid(4, 8, 1, r, 1 + r, 1 + r);
+        let exp = |r: u8| (1 + r, 1 + r);
+        assert_eq!(
+            packet_sequence(3, 1, 1, grid, exp),
+            [(0, 0, 0, 0), (0, 1, 0, 0), (0, 0, 0, 1), (0, 1, 0, 1)]
+        );
+        // A resolution whose precincts are finer on the reference grid interleaves with a
+        // coarser one. 8 x 1, one level: resolution 0 is 4 wide with 1-wide precincts (origins
+        // 0, 2, 4, 6) and resolution 1 is 8 wide with 4-wide precincts (origins 0, 4).
+        let grid = |r: u8| precinct_grid(8, 1, 1, r, 2 * r, 2 * r);
+        let exp = |r: u8| (2 * r, 2 * r);
+        assert_eq!(
+            packet_sequence(3, 1, 1, grid, exp),
+            [
+                (0, 0, 0, 0),
+                (0, 1, 0, 0),
+                (0, 0, 1, 0),
+                (0, 0, 2, 0),
+                (0, 1, 1, 0),
+                (0, 0, 3, 0),
+            ]
+        );
+    }
+
+    /// The order as T.800 §B.12 states it, collected and sorted: what [`packet_visits`]
+    /// generates lazily must equal it packet for packet.
+    fn sorted_sequence(
+        progression: u8,
+        ncomps: usize,
+        levels: u8,
+        grid: impl Fn(u8) -> (usize, usize),
+        exp: impl Fn(u8) -> (u8, u8),
+    ) -> Vec<(usize, u8, usize, usize)> {
+        let mut order = Vec::new();
+        for r in 0..=levels {
+            let (npx, npy) = grid(r);
+            for c in 0..ncomps {
+                for py in 0..npy {
+                    for px in 0..npx {
+                        order.push((c, r, px, py));
+                    }
+                }
+            }
+        }
+        let origin = |r: u8, px: usize, py: usize| {
+            let (ppx, ppy) = exp(r);
+            let scale = |pp: u8| u32::from(pp) + u32::from(levels - r);
+            ((py as u64) << scale(ppy), (px as u64) << scale(ppx))
+        };
+        match progression {
+            2 => order.sort_by_key(|&(c, r, px, py)| (r, py, px, c)),
+            3 => order.sort_by_key(|&(c, r, px, py)| (origin(r, px, py), c, r)),
+            4 => order.sort_by_key(|&(c, r, px, py)| (c, origin(r, px, py), r)),
+            _ => {}
+        }
+        order
+    }
+
+    #[test]
+    fn lazy_visits_equal_the_sorted_order() {
+        let lists: [&[(u8, u8)]; 5] = [
+            &[(15, 15)],
+            &[(1, 1), (1, 1), (2, 2), (3, 3)],
+            &[(2, 2), (2, 3), (3, 2), (1, 4)],
+            &[(0, 0), (1, 1), (1, 1), (1, 1)],
+            &[(4, 4), (3, 3), (2, 2), (1, 1)],
+        ];
+        for (width, height) in [(1, 1), (7, 3), (29, 19), (64, 64), (100, 37), (3, 90)] {
+            for levels in 0..=3u8 {
+                for list in lists {
+                    let exp = |r: u8| list[usize::from(r).min(list.len() - 1)];
+                    let grid = |r: u8| {
+                        let (ppx, ppy) = exp(r);
+                        precinct_grid(width, height, levels, r, ppx, ppy)
+                    };
+                    for progression in 0..=4 {
+                        for ncomps in [1, 3] {
+                            let want = sorted_sequence(progression, ncomps, levels, grid, exp);
+                            assert_eq!(
+                                packet_visits(progression, ncomps, levels, grid, exp)
+                                    .collect::<Vec<_>>(),
+                                want,
+                                "{width}x{height} L{levels} {list:?} prog {progression} \
+                                 c{ncomps}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn precinct_smaller_than_the_block_shrinks_the_block() {
+        // Resolution 0: the precinct caps the block directly.
+        assert_eq!(effective_cb(64, 64, 3, 5, 0), (8, 32));
+        // Above it the subband precinct is half the resolution's.
+        assert_eq!(effective_cb(64, 64, 3, 5, 1), (4, 16));
+        assert_eq!(effective_cb(64, 64, 1, 1, 2), (1, 1));
+        // A precinct of at least twice the block leaves it alone.
+        assert_eq!(effective_cb(64, 32, 7, 6, 1), (64, 32));
+        assert_eq!(effective_cb(64, 64, 15, 15, 3), (64, 64));
     }
 
     #[test]

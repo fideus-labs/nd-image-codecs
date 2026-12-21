@@ -52,6 +52,103 @@ fn make_jph(tag: &str) -> PathBuf {
     jph
 }
 
+/// `ndic compress --precincts` end to end: `inspect` reports the sizes, `expand` restores the
+/// image exactly, and a region plan fetches fewer bytes than on the same image compressed
+/// with maximal precincts, where every resolution is one packet.
+#[test]
+fn precincts_make_region_plans_tighter() {
+    let src = tmp("texture.pgm");
+    let (w, h) = (512usize, 512usize);
+    let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+    // A gradient under a hashed texture, so every packet has a body worth skipping.
+    pgm.extend((0..w * h).map(|i| {
+        let (x, y) = (i % w, i / w);
+        let hash = (x * 73 + y * 151 + (x * y) % 97) % 64;
+        u8::try_from((x / 4 + y / 4 + hash) % 256).unwrap()
+    }));
+    std::fs::write(&src, &pgm).unwrap();
+
+    let compress = |name: &str, precincts: Option<&str>| {
+        let out = tmp(name);
+        let mut args = vec![
+            "compress",
+            "-i",
+            src.to_str().unwrap(),
+            "-o",
+            out.to_str().unwrap(),
+            "--levels",
+            "3",
+        ];
+        if let Some(sizes) = precincts {
+            args.extend(["--precincts", sizes]);
+        }
+        run(&args);
+        out
+    };
+    let maximal = compress("texture-maximal.j2c", None);
+    let tiled = compress("texture-precincts.j2c", Some("64x64,128x128"));
+
+    // `inspect` prints one size per resolution, in the form the flag takes.
+    let report = run(&["inspect", "-i", tiled.to_str().unwrap()]);
+    assert!(
+        report.contains(", precincts 64x64,128x128,128x128,128x128\n"),
+        "{report}"
+    );
+    // Resolutions are 64, 128, 256 and 512 samples square: 1, 1, 4 and 16 precincts.
+    assert!(report.contains("no decoding): 22 packets"), "{report}");
+    let report = run(&["inspect", "-i", maximal.to_str().unwrap()]);
+    assert!(report.contains(", maximal precincts\n"), "{report}");
+    assert!(report.contains("no decoding): 4 packets"), "{report}");
+
+    // Lossless either way.
+    for stream in [&maximal, &tiled] {
+        let back = tmp("texture-back.pgm");
+        run(&[
+            "expand",
+            "-i",
+            stream.to_str().unwrap(),
+            "-o",
+            back.to_str().unwrap(),
+        ]);
+        assert_eq!(std::fs::read(&back).unwrap(), pgm);
+    }
+
+    // A 128 x 128 corner at full resolution: one precinct of each resolution.
+    let region = |stream: &PathBuf| -> serde_json::Value {
+        serde_json::from_str(&run(&[
+            "index",
+            stream.to_str().unwrap(),
+            "--target",
+            "region",
+            "--rect",
+            "0,0,128,128",
+            "--level",
+            "3",
+        ]))
+        .expect("region plan JSON")
+    };
+    let (whole, part) = (region(&maximal), region(&tiled));
+    let bytes = |plan: &serde_json::Value| plan["total_bytes"].as_u64().unwrap();
+    // With maximal precincts the plan is the whole stream but its two-byte `EOC`.
+    assert_eq!(
+        bytes(&whole) + 2,
+        std::fs::metadata(&maximal).unwrap().len()
+    );
+    // With precincts it is the headers and 4 of the 22 packets: under a third of that.
+    assert!(
+        bytes(&part) * 3 < bytes(&whole),
+        "{} of {} bytes planned",
+        bytes(&part),
+        bytes(&whole)
+    );
+    // The partition costs a little: 18 more packet headers and `PLT` entries.
+    let (maximal_len, tiled_len) = (
+        std::fs::metadata(&maximal).unwrap().len(),
+        std::fs::metadata(&tiled).unwrap().len(),
+    );
+    assert!(tiled_len > maximal_len && tiled_len < maximal_len + maximal_len / 50);
+}
+
 /// An nd-lift-ht chunk fixture: (8, 32, 32) int32, lifted along z, then
 /// `htj2k`-encoded via the same feature-free core the codec uses.
 fn make_chunk() -> (PathBuf, String) {

@@ -429,10 +429,88 @@ fn configuration_round_trips_through_metadata() {
         )
         .expect("configuration");
     let json = serde_json::to_value(&configuration).unwrap();
+    // No `precincts` member unless one was given: metadata written without it is unchanged.
     assert_eq!(
         json,
         json!({ "xy_levels": 3, "reversible": true, "progression": "RPCL", "index": true })
     );
+
+    // Given, the list comes back as written, not expanded to one entry per resolution.
+    for precincts in [
+        json!([[256, 256]]),
+        json!([[32, 64], [128, 128], [256, 512]]),
+    ] {
+        let codec = Htj2kCodec::new_with_configuration(
+            &serde_json::from_value(json!({ "xy_levels": 3, "precincts": precincts })).unwrap(),
+        )
+        .unwrap();
+        let configuration = codec
+            .configuration(
+                zarrs::plugin::ZarrVersion::V3,
+                &zarrs::array::codec::api::CodecMetadataOptions::default(),
+            )
+            .expect("configuration");
+        assert_eq!(
+            serde_json::to_value(&configuration).unwrap(),
+            json!({
+                "xy_levels": 3, "reversible": true, "progression": "RPCL", "index": true,
+                "precincts": precincts
+            })
+        );
+    }
+}
+
+/// A codec is not created from a `precincts` list the encoder would refuse, so an array
+/// carrying one fails when it is opened and not at the first write.
+#[test]
+fn invalid_precincts_are_refused_when_the_codec_is_created() {
+    for (config, reason) in [
+        (json!({ "precincts": [] }), "must not be empty"),
+        (json!({ "precincts": [[0, 64]] }), "precincts[0] = [0, 64]"),
+        (
+            json!({ "precincts": [[100, 128]] }),
+            "precincts[0] = [100, 128]",
+        ),
+        (
+            json!({ "precincts": [[65536, 65536]] }),
+            "precincts[0] = [65536, 65536]",
+        ),
+        // A side of 1 above resolution 0, directly and through the repeat rule.
+        (
+            json!({ "precincts": [[64, 64], [1, 64]] }),
+            "precincts[1] = [1, 64] applies to resolution 1",
+        ),
+        (
+            json!({ "precincts": [[1, 1]] }),
+            "precincts[0] = [1, 1] applies to resolution 1",
+        ),
+        // More entries than resolutions.
+        (
+            json!({ "xy_levels": 1, "precincts": [[8, 8], [16, 16], [32, 32]] }),
+            "precincts has 3 entries",
+        ),
+    ] {
+        let err = codec_from_json(json!({ "name": "htj2k", "configuration": config }))
+            .err()
+            .unwrap_or_else(|| panic!("{config} must be refused"));
+        assert!(err.to_string().contains(reason), "{config}: {err}");
+    }
+    // Shapes that are not a list of pairs of integers do not parse at all.
+    for config in [
+        json!({ "precincts": null }),
+        json!({ "precincts": [256, 256] }),
+        json!({ "precincts": [[256]] }),
+        json!({ "precincts": [[256, 256, 256]] }),
+        json!({ "precincts": [[256.5, 256]] }),
+    ] {
+        let result = codec_from_json(json!({ "name": "htj2k", "configuration": config }));
+        assert!(result.is_err(), "{config} must be refused");
+    }
+    // A side of 1 is valid when resolution 0 is the only resolution.
+    codec_from_json(json!({ "name": "htj2k", "configuration": {
+        "xy_levels": 0, "precincts": [[1, 1]]
+    } }))
+    .expect("size 1 at resolution 0");
 }
 
 #[test]
@@ -592,6 +670,76 @@ fn chunk_fixture_is_byte_stable() {
     assert_eq!(decoded, data);
 }
 
+/// The committed precinct micro-fixture: a plane coded with the `precincts` member is pinned
+/// byte-for-byte, here and in the Python and TypeScript binding tests. A binding that dropped
+/// the member on its way to the encoder would still round-trip; it would not reproduce this
+/// file (see `fixtures/codestreams/tiny-chunk-32x32-precincts.ndht.md`).
+#[test]
+fn precinct_chunk_fixture_is_byte_stable() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/codestreams/tiny-chunk-32x32-precincts.ndht"
+    );
+    let committed = std::fs::read(path).expect("committed fixture");
+    let shape = [32usize, 32];
+    let data: Vec<u8> = (0..32 * 32usize)
+        .flat_map(|i| u16::try_from(i * 7 % 4096).expect("< 4096").to_ne_bytes())
+        .collect();
+    let config = ndic_zarr::htj2k::Htj2kConfig {
+        xy_levels: 2,
+        precincts: Some(vec![[8, 8], [16, 16]]),
+        ..Default::default()
+    };
+    let encoded =
+        ndic_zarr::htj2k::encode_chunk(&data, &shape, ndic_core::SampleType::U16, &config)
+            .expect("encode");
+    assert_eq!(
+        encoded, committed,
+        "a chunk coded with explicit precincts must stay byte-stable \
+         (regenerate the fixture only on a deliberate format bump)"
+    );
+    let decoded = ndic_zarr::htj2k::decode_chunk(&committed, &shape, ndic_core::SampleType::U16)
+        .expect("decode");
+    assert_eq!(decoded, data);
+
+    // The fixture pins precincts only if its plane is a codestream that declares them: a
+    // version-1 chunk, `Scod` bit 0, 8 x 8 then 16 x 16 repeated, and six packets.
+    assert_eq!(committed[4], ndic_codestream::container::VERSION);
+    let (header, ranges) = ndic_zarr::htj2k::plane_ranges(&committed).expect("plane ranges");
+    let (offset, len) = ranges[0];
+    assert_eq!((offset, len), (40, 511));
+    let cs = Codestream::parse(&committed[offset..offset + len]).expect("codestream");
+    assert_eq!(cs.cod.scod & 1, 1);
+    assert_eq!(cs.cod.precincts, [(3, 3), (4, 4), (4, 4)]);
+    let packets: Vec<_> = cs
+        .packet_index()
+        .expect("packet index")
+        .iter()
+        .map(|p| (p.res, p.precinct, p.offset, p.len))
+        .collect();
+    assert_eq!(
+        packets,
+        [
+            (0, (0, 0), 156, 112),
+            (1, (0, 0), 268, 103),
+            (2, (0, 0), 371, 1),
+            (2, (1, 0), 372, 14),
+            (2, (0, 1), 386, 69),
+            (2, (1, 1), 455, 54),
+        ]
+    );
+    assert_eq!(header.planes.expect("index")[0].prefix, [268, 371, 509]);
+
+    // Without the member the same data is a different, shorter chunk.
+    let maximal = ndic_zarr::htj2k::Htj2kConfig {
+        xy_levels: 2,
+        ..Default::default()
+    };
+    let plain = ndic_zarr::htj2k::encode_chunk(&data, &shape, ndic_core::SampleType::U16, &maximal)
+        .expect("encode");
+    assert_eq!(plain.len(), 530);
+}
+
 /// Chunks written before stored planes existed stay readable (see
 /// `fixtures/codestreams/tiny-chunk-4x8x8.ndht.md`).
 #[test]
@@ -609,6 +757,103 @@ fn v1_chunk_fixture_still_decodes() {
     let decoded = ndic_zarr::htj2k::decode_chunk(&committed, &shape, ndic_core::SampleType::U16)
         .expect("decode");
     assert_eq!(decoded, data);
+}
+
+/// A store authored with the builder's `precincts` option: `codec_series` puts the list in the
+/// `htj2k` configuration, zarrs builds the pipeline from that JSON, writes it to `zarr.json`
+/// and codes every chunk with the partition. The 64 x 64 chunk plane also takes the path where
+/// the builder lowers `xy_levels` (five asked for, three emitted) and leaves the list alone.
+#[test]
+fn an_array_authored_with_the_builder_precincts_option_round_trips() {
+    use ndic_zarr::series::{Axis, Family, SeriesSpec, codec_series};
+
+    let precincts = vec![[16, 16], [32, 32]];
+    let axes = vec![Axis::new(0, "z"), Axis::new(1, "y"), Axis::new(2, "x")];
+    let mut spec = SeriesSpec::new(axes, vec![2, 64, 64], "uint16", Family::NdLiftHt);
+    spec.precincts = Some(precincts.clone());
+    let series = codec_series(&spec).expect("series");
+    assert_eq!(
+        series.last().expect("htj2k")["configuration"],
+        json!({
+            "xy_levels": 3, "reversible": true, "progression": "RPCL", "index": true,
+            "precincts": [[16, 16], [32, 32]]
+        })
+    );
+
+    let mut array_to_array: Vec<Arc<dyn ArrayToArrayCodecTraits>> = Vec::new();
+    let mut array_to_bytes: Option<Arc<dyn ArrayToBytesCodecTraits>> = None;
+    for metadata in series {
+        match codec_from_json(metadata).expect("registered codec") {
+            Codec::ArrayToArray(codec) => array_to_array.push(codec),
+            Codec::ArrayToBytes(codec) => array_to_bytes = Some(codec),
+            Codec::BytesToBytes(_) => unreachable!(),
+        }
+    }
+    let store = Arc::new(MemoryStore::new());
+    let array = ArrayBuilder::new(
+        vec![4, 128, 128],
+        vec![2, 64, 64],
+        data_type::uint16(),
+        FillValue::new(vec![0u8; 2]),
+    )
+    .array_to_array_codecs(array_to_array)
+    .array_to_bytes_codec(array_to_bytes.expect("htj2k codec"))
+    .dimension_names(["z", "y", "x"].into())
+    .build(store.clone(), "/precincts")
+    .expect("array builds");
+    array.store_metadata().expect("zarr.json");
+
+    let data: Vec<u16> = (0..4 * 128 * 128usize)
+        .map(|i| {
+            let (z, y, x) = (i >> 14, (i >> 7) & 127, i & 127);
+            u16::try_from(z * 40 + (x * 3 + y * 5) % 251 + (x / 9) * 17).expect("fits")
+        })
+        .collect();
+    array
+        .store_array_subset(&array.subset_all(), &data)
+        .expect("store");
+
+    // Read through the stored metadata, as another reader would.
+    let reopened = Array::open(store.clone(), "/precincts").expect("reopen");
+    let back: Vec<u16> = reopened
+        .retrieve_array_subset(&reopened.subset_all())
+        .expect("retrieve");
+    assert_eq!(back, data);
+    // A window across four chunks.
+    let window: Vec<u16> = reopened
+        .retrieve_array_subset(&[1..3, 50..80, 60..70])
+        .expect("window");
+    let expected: Vec<u16> = (1..3usize)
+        .flat_map(|z| (50..80usize).flat_map(move |y| (60..70usize).map(move |x| (z, y, x))))
+        .map(|(z, y, x)| data[(z << 14) | (y << 7) | x])
+        .collect();
+    assert_eq!(window, expected);
+
+    // The stored metadata carries the member, as given.
+    let key = StoreKey::new("precincts/zarr.json").unwrap();
+    let metadata: Value =
+        serde_json::from_slice(&store.get(&key).unwrap().expect("zarr.json")).expect("JSON");
+    let stored = metadata["codecs"]
+        .as_array()
+        .and_then(|codecs| codecs.last())
+        .expect("codecs");
+    assert_eq!(stored["name"], "htj2k");
+    assert_eq!(stored["configuration"]["precincts"], json!(precincts));
+
+    // Every chunk holds codestreams (container version 1, no stored plane) whose `COD` declares
+    // the partition: 16 x 16 at resolution 0, 32 x 32 repeated above it.
+    for (z, y, x) in (0..2).flat_map(|z| (0..2).flat_map(move |y| (0..2).map(move |x| (z, y, x)))) {
+        let key = StoreKey::new(format!("precincts/c/{z}/{y}/{x}")).unwrap();
+        let chunk = store.get(&key).unwrap().expect("chunk").to_vec();
+        assert_eq!(chunk[4], ndic_codestream::container::VERSION, "{key}");
+        let (_, ranges) = ndic_zarr::htj2k::plane_ranges(&chunk).expect("plane ranges");
+        assert_eq!(ranges.len(), 2, "{key}: two z planes");
+        for (offset, len) in ranges {
+            let cs = Codestream::parse(&chunk[offset..offset + len]).expect("codestream");
+            assert_eq!(cs.cod.scod & 1, 1, "{key}");
+            assert_eq!(cs.cod.precincts, [(4, 4), (5, 5), (5, 5), (5, 5)], "{key}");
+        }
+    }
 }
 
 /// Every `htj2k` configuration the cross-language `codec_series` builders

@@ -373,9 +373,11 @@ impl RangeIndex {
     ///
     /// `rect` is `(x, y, width, height)` in **full-resolution** pixels.
     /// With the writer's default maximal precincts every resolution is one
-    /// whole-plane precinct, so the plan degrades to the resolution prefix;
-    /// explicit precincts (e.g. 256×256) are what keep it tight — see the
-    /// precinct guidance in `docs/architecture/range-access.md`.
+    /// whole-plane precinct, so the plan degrades to the resolution prefix.
+    /// Explicit precincts (`EncodeParams::precincts`, e.g. 256×256) are
+    /// what keep it tight: only the packets of the precincts `rect` touches
+    /// are planned — see the precinct guidance in
+    /// `docs/architecture/range-access.md`.
     ///
     /// # Errors
     /// See [`Codestream::packet_index`]; [`Error::InvalidArgument`] for an

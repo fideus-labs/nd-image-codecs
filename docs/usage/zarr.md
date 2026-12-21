@@ -67,6 +67,56 @@ Builder behavior (full spec:
   `numcodecs.delta` differences the flattened C-order stream.
 - nd-zfp maps up to 4 non-singleton chunk dimensions onto ZFP block dimensions.
 
+### Precincts, for stores read by region
+
+By default each resolution of an nd-lift-ht plane up to 32768 samples a side is
+one packet, which is what thumbnails and whole-chunk reads want. A client that
+fetches a viewport of a plane by byte range wants each resolution cut into
+rectangles it can fetch one by one. Those are **precincts**, and the builder's `precincts` option sets
+their size:
+
+```python
+region_codecs = codec_series(
+    axes=list("tczyx"),
+    chunk_shape=[1, 1, 8, 1024, 1024],
+    dtype="uint16",
+    family="nd-lift-ht",
+    precincts=[[256, 256]],   # [width, height] in samples
+)
+assert region_codecs[-1] == {
+    "name": "htj2k",
+    "configuration": {
+        "xy_levels": 5, "reversible": True, "progression": "RPCL", "index": True,
+        "precincts": [[256, 256]],
+    },
+}
+```
+
+The list holds one `[width, height]` pair per resolution, **coarsest first**:
+entry 0 is the lowest resolution, and each next entry the next finer one. A
+list shorter than `xy_levels + 1` repeats its last entry for every finer
+resolution, so `[[256, 256]]` means 256×256 everywhere and
+`[[128, 128], [256, 256]]` means 128×128 at the lowest resolution and 256×256
+above it. Each side is a power of two from 1 to 32768, and at least 2 above the
+lowest resolution. The builder copies the list
+into the `htj2k` configuration as given, after checking it against the
+`xy_levels` it emits. It lowers `xy_levels` for a small chunk plane (3 levels
+for 64×64, 4 for 128×128), so a list with one entry per resolution of the
+default 5 levels is refused there, with a message that says how many entries
+fit. A single entry always fits.
+
+Leave the option unset unless a client reads by region: the output, and every
+encoded byte, is then what it was before the option existed. Sizes and
+measurements are in
+[byte-range access](../architecture/range-access.md#precincts-measured-guidance-for-region-plans).
+The member only steers the encoder; a reader takes the partition from each
+codestream. nd-image-codecs 0.3 and earlier can decode such chunks, but their
+Rust and Python codecs refuse array metadata that carries a member they do not
+know. Removing `precincts` from the `htj2k` configuration in `zarr.json` is a
+metadata-only edit that makes the array readable to them again, and changes
+nothing about the stored chunks. (The exception is a `progression` of `PCRL`
+or `CPRL`, which those versions do not decode with explicit precincts.)
+
 ## Example configurations
 
 nd-lift-ht array→bytes stage:
@@ -75,6 +125,16 @@ nd-lift-ht array→bytes stage:
 { "name": "htj2k",
   "configuration": { "xy_levels": 5, "reversible": true,
                      "progression": "RPCL", "index": true } }
+```
+
+The same stage with 128×128 precincts at the lowest resolution and 256×256 at
+every finer one:
+
+```json
+{ "name": "htj2k",
+  "configuration": { "xy_levels": 5, "reversible": true,
+                     "progression": "RPCL", "index": true,
+                     "precincts": [[128, 128], [256, 256]] } }
 ```
 
 nd-zfp:

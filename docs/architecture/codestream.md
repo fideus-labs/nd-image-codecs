@@ -29,13 +29,28 @@ one (resolution, precinct, layer, component). The progression order dictates
 packet interleaving; the codec defaults to **RPCL** so all packets of resolution
 0 precede resolution 1, and so on (see [byte-range access](./range-access.md)).
 
+A **precinct** is a rectangle of one resolution, and the code-blocks inside it
+travel in one packet. By default a precinct is 32768 samples a side, so each
+resolution no more than 32768 samples a side is a single precinct and a single
+packet; a larger one is several. The `htj2k` codec's `precincts` member sets a
+size per resolution, as `[width, height]` in samples, coarsest resolution
+first. The writer then sets `Scod` bit 0 and writes one byte per resolution
+after the wavelet field, `PPx` in the low nibble and `PPy` in the high one,
+each the base-2 logarithm of a side: a 256×256 precinct is `0x88`. Above
+resolution 0 a precinct covers half its size in each of the three subbands, and
+a code-block is never larger than that, so a precinct smaller than twice the
+code-block makes the blocks smaller. With RPCL, a resolution's packets follow
+each other in raster order of their precincts. The measured cost and benefit
+are in [byte-range
+access](./range-access.md#precincts-measured-guidance-for-region-plans).
+
 ## Markers emitted
 
 | Marker | Code | Purpose | Notes |
 | --- | --- | --- | --- |
 | `SOC` | FF4F | Start of codestream | |
 | `SIZ` | FF51 | Image/tile grid, components, `Ssiz` dtypes | 2D plane geometry |
-| `COD` | FF52 | Coding style: progression, layers, code-block size/style, wavelet | `SPcod` block-coder field selects HT |
+| `COD` | FF52 | Coding style: progression, layers, code-block size/style, wavelet, and precinct sizes when `Scod` bit 0 is set | `SPcod` block-coder field selects HT; precinct sizes come from the `precincts` member and are absent by default |
 | `COC` | FF53 | Per-component coding overrides | |
 | `QCD`/`QCC` | FF5C/5D | Quantization (9/7) / ranging (5/3) | |
 | `CAP` | FF50 | Extended capabilities: `Pcap` bit 15 for Part 15; `Ccap15` carries `MAGB`, HTONLY/HTDECLARED, MIXED | **Mandatory** for HT codestreams ([T.814](https://www.itu.int/rec/T-REC-T.814)) |
@@ -70,8 +85,11 @@ to gather each group's low-pass plane (see
 [byte-range access](./range-access.md)).
 
 A plane that HT coding would not shrink, such as noise, is kept as a **stored
-plane** of raw little-endian samples, and the chunk declares container
-version 2. Its thumbnails are synthesized with the forward 5/3 transform, so
+plane** of raw little-endian samples. So is a plane whose packet lengths the
+`PLT` segments of an indexed codestream cannot hold, although its codestream
+may be shorter. A stored plane is exact even when `reversible` is `false`, so
+lossy coding is a compression setting and not a way to degrade or de-identify
+image content. A chunk holding a stored plane declares container version 2. Its thumbnails are synthesized with the forward 5/3 transform, so
 they match what its codestream would have decoded.
 
 ## Reader design

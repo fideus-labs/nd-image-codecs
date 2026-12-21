@@ -39,6 +39,7 @@ function builderOptions(raw: Record<string, unknown> = {}): CodecSeriesOptions {
   if (raw.remove_decorrelate !== undefined) o.removeDecorrelate = raw.remove_decorrelate as number[];
   if (raw.lift !== undefined) o.lift = raw.lift as CodecSeriesOptions["lift"];
   if (raw.xy_levels !== undefined) o.xyLevels = raw.xy_levels as number;
+  if (raw.precincts !== undefined) o.precincts = raw.precincts as [number, number][];
   if (raw.reversible !== undefined) o.reversible = raw.reversible as boolean;
   if (raw.delta_backend !== undefined) o.deltaBackend = raw.delta_backend as "zstd" | "lz4";
   if (raw.zfp_rate !== undefined) o.zfpRate = raw.zfp_rate as number;

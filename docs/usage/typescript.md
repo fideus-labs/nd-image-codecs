@@ -36,6 +36,37 @@ const codecs = codecSeries(
 assert.deepEqual(codecs.map((c) => c.name), ["transpose", "nd_lift", "htj2k"]);
 ```
 
+For a store that a client reads by region, the `precincts` option sets the
+precinct sizes of the `htj2k` plane codec: `[width, height]` pairs in samples,
+coarsest resolution first, the last one repeated for every finer resolution.
+Unset, the default, the series has no `precincts` member:
+
+```typescript
+const region = codecSeries([..."zyx"], [8, 512, 512], "uint16", "nd-lift-ht", {
+  precincts: [[128, 128], [256, 256]],
+});
+assert.deepEqual(region[region.length - 1], {
+  name: "htj2k",
+  configuration: {
+    xy_levels: 5,
+    reversible: true,
+    progression: "RPCL",
+    index: true,
+    precincts: [[128, 128], [256, 256]],
+  },
+});
+
+// A list the codec would refuse is refused when the series is built.
+assert.throws(
+  () => codecSeries([..."zyx"], [8, 512, 512], "uint16", "nd-lift-ht", { precincts: [[100, 128]] }),
+  { message: "precincts[0] = [100, 128]: each side must be a power of two from 1 to 32768" },
+);
+```
+
+[Zarr & OME-Zarr](./zarr.md#precincts-for-stores-read-by-region) has the rules
+and when to set it. The `Htj2k` codec class takes the same member in its
+`configuration`, and writes it to metadata only when set.
+
 ## Decode a chunk
 
 ```typescript

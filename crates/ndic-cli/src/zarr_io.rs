@@ -105,6 +105,9 @@ struct CaseOptions {
     lift: Option<String>,
     #[serde(default)]
     xy_levels: Option<u8>,
+    /// `[width, height]` pairs, coarsest resolution first (nd-lift-ht).
+    #[serde(default)]
+    precincts: Option<Vec<[u32; 2]>>,
     #[serde(default)]
     reversible: Option<bool>,
     #[serde(default)]
@@ -150,6 +153,7 @@ impl CaseSpec {
         if let Some(xy_levels) = opts.xy_levels {
             spec.xy_levels = xy_levels;
         }
+        spec.precincts.clone_from(&opts.precincts);
         if let Some(reversible) = opts.reversible {
             spec.reversible = reversible;
         }

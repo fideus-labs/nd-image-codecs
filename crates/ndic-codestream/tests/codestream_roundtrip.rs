@@ -3,9 +3,19 @@
 //! End-to-end codestream tests: encode -> parse -> decode identity, the
 //! TLM/PLT packet index, and partial (by-resolution) decode.
 
+use std::collections::BTreeSet;
+
 use ndic_codestream::{Codestream, encode_image};
-use ndic_core::{CoeffPlane, EncodeParams, ProgressionOrder, SampleType};
+use ndic_core::{CodeBlockStyle, CoeffPlane, EncodeParams, Error, ProgressionOrder, SampleType};
 use proptest::prelude::*;
+
+const PROGRESSIONS: [ProgressionOrder; 5] = [
+    ProgressionOrder::Lrcp,
+    ProgressionOrder::Rlcp,
+    ProgressionOrder::Rpcl,
+    ProgressionOrder::Pcrl,
+    ProgressionOrder::Cprl,
+];
 
 fn params(levels: u8) -> EncodeParams {
     EncodeParams {
@@ -159,13 +169,7 @@ fn planes_wider_than_a_precinct_roundtrip() {
             .iter()
             .map(|d| CoeffPlane::new(d, width, height).unwrap())
             .collect();
-        for progression in [
-            ProgressionOrder::Lrcp,
-            ProgressionOrder::Rlcp,
-            ProgressionOrder::Rpcl,
-            ProgressionOrder::Pcrl,
-            ProgressionOrder::Cprl,
-        ] {
+        for progression in PROGRESSIONS {
             let params = EncodeParams {
                 progression,
                 ..EncodeParams::default()
@@ -182,6 +186,334 @@ fn planes_wider_than_a_precinct_roundtrip() {
                 );
             }
         }
+    }
+}
+
+/// The parameters of a precinct test: `levels`, `precincts` and `progression`, with the
+/// default code-block (64 x 64, not vertically causal).
+fn precinct_params(
+    levels: u8,
+    precincts: &[[u32; 2]],
+    progression: ProgressionOrder,
+) -> EncodeParams {
+    EncodeParams {
+        xy_levels: levels,
+        precincts: precincts.to_vec(),
+        progression,
+        ..EncodeParams::default()
+    }
+}
+
+/// Encodes `ncomps` planes with `params`, whose `precincts` must be explicit, then checks what
+/// `COD` declares, that the packet index holds one packet per precinct per component, and that
+/// the stream decodes to its input.
+fn precinct_roundtrip(
+    width: usize,
+    height: usize,
+    params: &EncodeParams,
+    ncomps: usize,
+    seed: u64,
+) {
+    let (levels, precincts) = (params.xy_levels, params.precincts.as_slice());
+    let what = format!(
+        "{width}x{height} L{levels} {precincts:?} {:?} block {:?} causal {} x{ncomps}",
+        params.progression, params.code_block, params.cbstyle.vertically_causal
+    );
+    let planes_data: Vec<Vec<i32>> = (0..ncomps as u64)
+        .map(|c| synthetic(width, height, seed.wrapping_add(c), SampleType::U16))
+        .collect();
+    let planes: Vec<CoeffPlane> = planes_data
+        .iter()
+        .map(|d| CoeffPlane::new(d, width, height).unwrap())
+        .collect();
+    let stream = encode_image(&planes, SampleType::U16, params)
+        .unwrap_or_else(|e| panic!("encode {what}: {e}"));
+    let cs = Codestream::parse(&stream).unwrap_or_else(|e| panic!("parse {what}: {e}"));
+
+    // `COD`: the code-block and its style, as given, so a stream coded with the defaults would
+    // not pass for one coded with the block under test.
+    let (cbw, cbh) = params.code_block;
+    assert_eq!(
+        cs.cod.cb_size(),
+        (usize::from(cbw), usize::from(cbh)),
+        "{what}: COD code-block"
+    );
+    assert_eq!(
+        cs.cod.stripe_causal(),
+        params.cbstyle.vertically_causal,
+        "{what}: COD vertically causal"
+    );
+    // `Scod` bit 0, and one exponent pair per resolution. Entry `i` is resolution `i`, and the
+    // last entry repeats for the resolutions the list does not reach.
+    assert_eq!(cs.cod.scod & 1, 1, "{what}: Scod bit 0");
+    let sizes: Vec<[u32; 2]> = (0..=usize::from(levels))
+        .map(|r| precincts[r.min(precincts.len() - 1)])
+        .collect();
+    let exponents: Vec<(u8, u8)> = sizes
+        .iter()
+        .map(|&[w, h]| (w.trailing_zeros() as u8, h.trailing_zeros() as u8))
+        .collect();
+    assert_eq!(cs.cod.precincts, exponents, "{what}: COD exponents");
+
+    // The index: every precinct of every resolution, once per component.
+    let mut expected = BTreeSet::new();
+    for (r, &[pw, ph]) in sizes.iter().enumerate() {
+        let scale = 1usize << (usize::from(levels) - r);
+        let (rw, rh) = (width.div_ceil(scale), height.div_ceil(scale));
+        for py in 0..rh.div_ceil(ph as usize) {
+            for px in 0..rw.div_ceil(pw as usize) {
+                for c in 0..ncomps {
+                    expected.insert((c, r as u8, px, py));
+                }
+            }
+        }
+    }
+    let spans = cs
+        .packet_index()
+        .unwrap_or_else(|e| panic!("index {what}: {e}"));
+    assert_eq!(spans.len(), expected.len(), "{what}: packet count");
+    let indexed: BTreeSet<_> = spans
+        .iter()
+        .map(|s| (s.comp, s.res, s.precinct.0, s.precinct.1))
+        .collect();
+    assert_eq!(indexed, expected, "{what}: packets");
+    // The spans tile the tile-part body.
+    let body = &cs.tile_parts[0].body;
+    let mut at = body.start;
+    for span in &spans {
+        assert_eq!(span.offset, at, "{what}: packet offsets");
+        at += span.len;
+    }
+    assert_eq!(at, body.end, "{what}: packets cover the body");
+
+    let dec = cs.decode().unwrap_or_else(|e| panic!("decode {what}: {e}"));
+    assert_eq!((dec.width, dec.height), (width, height), "{what}");
+    for (c, want) in planes_data.iter().enumerate() {
+        assert_eq!(&dec.comps[c], want, "{what}: component {c}");
+    }
+}
+
+/// `(width, height, levels, precincts, packets per component)`.
+type PrecinctCase = (usize, usize, u8, &'static [[u32; 2]], usize);
+
+#[test]
+fn explicit_precincts_roundtrip_under_every_progression() {
+    let cases: &[PrecinctCase] = &[
+        // One entry, repeated for every resolution, on a plane that is no multiple of it.
+        // Resolutions 13x9, 25x18, 50x35, 100x70 give grids 1x1, 1x1, 2x2, 4x3.
+        (100, 70, 3, &[[32, 32]], 18),
+        // A full per-resolution list: 32, 64 and 128 square, each a 2x2 grid.
+        (128, 128, 2, &[[16, 16], [32, 32], [64, 64]], 12),
+        // A short list: the second entry covers resolutions 1 to 3.
+        (65, 33, 3, &[[4, 4], [8, 8]], 6 + 6 + 15 + 45),
+        // Non-square, wide then tall. Grids 2x1 (24x20), 1x3 (48x40), 2x5 (96x80).
+        (96, 80, 2, &[[16, 64], [64, 16]], 15),
+        // Smaller than the 64x64 code-block, which shrinks to 8 and then to 4.
+        (40, 40, 1, &[[8, 8]], 9 + 25),
+        // Larger than the code-block. Grids 1x1 (75x50), 2x1 (150x100), 3x2 (300x200).
+        (300, 200, 2, &[[128, 128]], 9),
+        // Size 1 at resolution 0, and the smallest size above it: single-sample blocks.
+        (6, 5, 1, &[[1, 1], [2, 2]], 9 + 9),
+        // No decomposition: resolution 0 is the plane.
+        (50, 30, 0, &[[16, 16]], 8),
+        (3, 2, 0, &[[1, 1]], 6),
+        // Degenerate planes, where a subband is empty.
+        (1, 40, 2, &[[2, 2]], 5 + 10 + 20),
+        (33, 1, 3, &[[4, 2]], 2 + 3 + 5 + 9),
+        // Explicit sizes no smaller than the plane: one precinct per resolution.
+        (64, 48, 2, &[[256, 256]], 3),
+        (64, 48, 2, &[[32768, 32768]], 3),
+    ];
+    for &(width, height, levels, precincts, packets) in cases {
+        for progression in PROGRESSIONS {
+            for ncomps in [1, 2] {
+                let params = precinct_params(levels, precincts, progression);
+                precinct_roundtrip(width, height, &params, ncomps, 31);
+            }
+        }
+        // The hand-counted packet total, against the count the helper derives.
+        let planes_data = synthetic(width, height, 31, SampleType::U16);
+        let plane = CoeffPlane::new(&planes_data, width, height).unwrap();
+        let params = precinct_params(levels, precincts, ProgressionOrder::Rpcl);
+        let stream = encode_image(&[plane], SampleType::U16, &params).unwrap();
+        let cs = Codestream::parse(&stream).unwrap();
+        assert_eq!(
+            cs.packet_index().unwrap().len(),
+            packets,
+            "{width}x{height} L{levels} {precincts:?}"
+        );
+    }
+}
+
+/// `(width, height, levels, precincts, code-block)`.
+type BlockCase = (usize, usize, u8, &'static [[u32; 2]], (u16, u16));
+
+#[test]
+fn explicit_precincts_roundtrip_with_other_code_blocks() {
+    // Each resolution's block is the nominal one capped, per axis, at the precinct in band
+    // coordinates: the precinct itself at resolution 0 and half of it above. A non-square block
+    // is capped on one axis and not the other even by a square precinct, and a small block may
+    // not be capped at all; with the 64 x 64 default only the precinct's shape decides.
+    let cases: &[BlockCase] = &[
+        // Capped in height only: 4x16 at resolution 0, then 4x8.
+        (100, 70, 3, &[[16, 16]], (4, 1024)),
+        // Capped in width only: 16x4 at resolution 0, then 32x4.
+        (96, 80, 2, &[[16, 64], [64, 16]], (1024, 4)),
+        // Capped in height only, to 64 at resolution 0 and to 32 above; the width stays 32.
+        (300, 200, 2, &[[128, 64]], (32, 128)),
+        // Width capped to 4 at resolution 0 and to 2 above, the height of 8 never.
+        (65, 33, 3, &[[4, 64]], (16, 8)),
+        // Never capped: several 4x4 blocks in every precinct.
+        (100, 70, 3, &[[32, 32]], (4, 4)),
+        // Single-sample blocks at both resolutions, whatever the nominal size.
+        (6, 5, 1, &[[1, 1], [2, 2]], (8, 16)),
+    ];
+    for &(width, height, levels, precincts, code_block) in cases {
+        for progression in PROGRESSIONS {
+            for vertically_causal in [false, true] {
+                for ncomps in [1, 2] {
+                    let params = EncodeParams {
+                        code_block,
+                        cbstyle: CodeBlockStyle {
+                            vertically_causal,
+                            ..CodeBlockStyle::default()
+                        },
+                        ..precinct_params(levels, precincts, progression)
+                    };
+                    precinct_roundtrip(width, height, &params, ncomps, 31);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_maximal_precincts_change_only_cod() {
+    // 32768 x 32768 at every resolution is the partition `Scod` bit 0 clear means, so the
+    // packets are the same bytes and only `COD` grows, by one byte per resolution.
+    let samples = synthetic(90, 60, 5, SampleType::U16);
+    let plane = || CoeffPlane::new(&samples, 90, 60).unwrap();
+    let default = encode_image(&[plane()], SampleType::U16, &params(3)).unwrap();
+    let explicit = encode_image(
+        &[plane()],
+        SampleType::U16,
+        &EncodeParams {
+            precincts: vec![[32768, 32768]],
+            ..params(3)
+        },
+    )
+    .unwrap();
+    assert_eq!(explicit.len(), default.len() + 4);
+    let (a, b) = (
+        Codestream::parse(&default).unwrap(),
+        Codestream::parse(&explicit).unwrap(),
+    );
+    assert_eq!(a.cod.scod & 1, 0);
+    assert_eq!(a.cod.precincts, [] as [(u8, u8); 0]);
+    assert_eq!(b.cod.precincts, [(15, 15); 4]);
+    assert_eq!(
+        default[a.tile_parts[0].body.clone()],
+        explicit[b.tile_parts[0].body.clone()]
+    );
+}
+
+#[test]
+fn invalid_precincts_are_refused() {
+    let samples = synthetic(32, 32, 9, SampleType::U8);
+    let refusal = |levels: u8, precincts: &[[u32; 2]]| {
+        let plane = CoeffPlane::new(&samples, 32, 32).unwrap();
+        let params = EncodeParams {
+            precincts: precincts.to_vec(),
+            ..params(levels)
+        };
+        match encode_image(&[plane], SampleType::U8, &params) {
+            Err(Error::InvalidArgument { message }) => message,
+            other => {
+                panic!("{precincts:?} with {levels} levels: expected a refusal, got {other:?}")
+            }
+        }
+    };
+    // Each message names the entry and its value.
+    assert!(refusal(2, &[[0, 16]]).starts_with("precincts[0] = [0, 16]"));
+    assert!(refusal(2, &[[16, 16], [16, 24]]).starts_with("precincts[1] = [16, 24]"));
+    // A side past 32768 is refused, a power of two or not.
+    assert!(refusal(2, &[[65536, 16]]).starts_with("precincts[0] = [65536, 16]"));
+    assert!(refusal(2, &[[u32::MAX, 16]]).starts_with("precincts[0] = [4294967295, 16]"));
+    // A side of 1 above resolution 0, given directly and through the repeat rule.
+    let direct = refusal(2, &[[8, 8], [1, 8]]);
+    assert!(
+        direct.starts_with("precincts[1] = [1, 8] applies to resolution 1:"),
+        "{direct}"
+    );
+    let repeated = refusal(2, &[[1, 1]]);
+    assert!(
+        repeated.starts_with("precincts[0] = [1, 1] applies to resolution 1 (the last entry"),
+        "{repeated}"
+    );
+    // More entries than resolutions.
+    assert!(refusal(1, &[[8, 8]; 3]).starts_with("precincts has 3 entries"));
+    assert!(refusal(0, &[[8, 8], [8, 8]]).starts_with("precincts has 2 entries"));
+}
+
+#[test]
+fn thirty_two_levels_are_written_and_thirty_three_refused() {
+    let samples = synthetic(40, 24, 11, SampleType::U8);
+    let encode = |levels: u8, precincts: &[[u32; 2]]| {
+        let plane = CoeffPlane::new(&samples, 40, 24).unwrap();
+        let params = EncodeParams {
+            precincts: precincts.to_vec(),
+            ..params(levels)
+        };
+        encode_image(&[plane], SampleType::U8, &params)
+    };
+    // `COD` declares at most 32 levels: a stream with 32 parses and decodes, and with explicit
+    // precincts carries one exponent pair per resolution.
+    for precincts in [&[][..], &[[1, 1], [2, 2]], &[[4, 4]; 33]] {
+        let stream = encode(32, precincts).expect("32 levels");
+        let cs = Codestream::parse(&stream).expect("parse");
+        assert_eq!(cs.cod.decomps, 32);
+        assert_eq!(
+            cs.cod.precincts.len(),
+            if precincts.is_empty() { 0 } else { 33 }
+        );
+        assert_eq!(
+            cs.decode().expect("decode").comps[0],
+            samples,
+            "{precincts:?}"
+        );
+    }
+    // 33 is refused before anything is written, with or without precincts, however long the
+    // list: a reader would refuse the `COD`.
+    for precincts in [&[][..], &[[256, 256]], &[[256, 256]; 34]] {
+        match encode(33, precincts) {
+            Err(Error::InvalidArgument { message }) => {
+                assert_eq!(message, "xy_levels must be an integer in 0..=32, got 33");
+            }
+            other => panic!("{precincts:?}: expected a refusal, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn precincts_plt_cannot_index_are_refused_before_coding() {
+    // 64 components of 512 x 512 with 1 x 1 precincts and no decomposition: one packet per
+    // sample, 16,777,216 in all, past the 256 x 64,999 one-byte entries `PLT` can hold. The
+    // components share one plane, so the test allocates 1 MiB, and the refusal comes from the
+    // geometry, so no block is coded.
+    let samples = vec![0i32; 512 * 512];
+    let comps = vec![CoeffPlane::new(&samples, 512, 512).unwrap(); 64];
+    let params = EncodeParams {
+        precincts: vec![[1, 1]],
+        ..params(0)
+    };
+    match encode_image(&comps, SampleType::U8, &params) {
+        Err(Error::InvalidArgument { message }) => assert_eq!(
+            message,
+            "the precincts give 16777216 packets, more than the 16639744 the PLT segments of \
+             one tile-part can index; use larger precincts, or set EncodeParams::emit_tlm_plt \
+             to false"
+        ),
+        other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
@@ -210,5 +542,44 @@ proptest! {
         seed in any::<u64>(),
     ) {
         roundtrip(width, height, levels, SampleType::U16, seed);
+    }
+
+    #[test]
+    fn roundtrips_random_precincts(
+        width in 1usize..=130,
+        height in 1usize..=90,
+        levels in 0u8..=4,
+        // One exponent pair per resolution, cut to a random length below.
+        exponents in prop::collection::vec((0u8..=6, 0u8..=6), 5),
+        entries in 1usize..=5,
+        progression in 0usize..5,
+        ncomps in 1usize..=2,
+        // Square and non-square, capped by small precincts on both axes, one or none.
+        code_block in prop::sample::select(vec![
+            (64u16, 64u16), (4, 4), (4, 1024), (1024, 4), (32, 128), (8, 16),
+        ]),
+        vertically_causal in any::<bool>(),
+        seed in any::<u64>(),
+    ) {
+        let resolutions = usize::from(levels) + 1;
+        let entries = entries.min(resolutions);
+        let precincts: Vec<[u32; 2]> = exponents[..entries]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| {
+                // A side of 1 is valid only for an entry that reaches resolution 0 alone.
+                let min = u8::from(i > 0 || (entries == 1 && resolutions > 1));
+                [1u32 << x.max(min), 1u32 << y.max(min)]
+            })
+            .collect();
+        let params = EncodeParams {
+            code_block,
+            cbstyle: CodeBlockStyle {
+                vertically_causal,
+                ..CodeBlockStyle::default()
+            },
+            ..precinct_params(levels, &precincts, PROGRESSIONS[progression])
+        };
+        precinct_roundtrip(width, height, &params, ncomps, seed);
     }
 }
