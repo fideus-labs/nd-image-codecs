@@ -47,6 +47,9 @@ impl Quad {
             (Some(&[t0, t1]), Some(&[b0, b1])) => [t0, b0, t1, b1],
             _ => core::array::from_fn(|n| rows[n % 2].get(x + n / 2).copied().unwrap_or(0)),
         };
+        if samples == [0; 4] {
+            return Self::default();
+        }
         let mut quad = Self::default();
         for (n, &raw) in samples.iter().enumerate() {
             // (raw + raw) drops the sign bit; >> p aligns the coding LSB.
@@ -93,8 +96,16 @@ fn quad_rows(buf: &[u32], stride: usize, width: usize, height: usize, y: usize) 
 }
 
 /// Emits the `MagSgn` bits of one quad given its VLC tuple (`e_k` in the
-/// low nibble) and exponent bound `u_q_cap`.
+/// low nibble) and exponent bound `uq`.
+// Inline just the guard so empty quads skip the call at all four sites.
+#[inline]
 fn emit_magsgn(ms: &mut MagSgnEncoder, q: &Quad, tuple: u32, uq: u32) {
+    if q.rho != 0 {
+        emit_significant_magsgn(ms, q, tuple, uq);
+    }
+}
+
+fn emit_significant_magsgn(ms: &mut MagSgnEncoder, q: &Quad, tuple: u32, uq: u32) {
     // Insignificant samples become zero-length codewords, so all four go out in one run.
     let word = |n: usize| {
         let m = (uq - ((tuple >> n) & 1)) * ((q.rho >> n) & 1);

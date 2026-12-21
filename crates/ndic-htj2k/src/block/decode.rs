@@ -686,6 +686,21 @@ fn ms_pair<const INITIAL: bool>(
             return Err(malformed(0, "U_q exceeds the magnitude bound"));
         }
 
+        // An empty quad consumes no bits. Carry the left neighbor into the next row
+        // and leave a partial final column to the scalar path.
+        if inf & 0xF0 == 0 && r.x + 1 < r.top.len() {
+            r.top[r.x..r.x + 2].fill(0);
+            if let Some(bottom) = &mut r.bottom {
+                bottom[r.x..r.x + 2].fill(0);
+            }
+            v_n_scratch[r.vp] = r.prev_v_n;
+            r.prev_v_n = 0;
+            r.x += 2;
+            r.sp += 2;
+            r.vp += 1;
+            continue;
+        }
+
         let (val, _) = decode_sample(ms, inf, 0, u_q);
         r.top[r.x] = val;
         let (val, v_n) = decode_sample(ms, inf, 1, u_q);

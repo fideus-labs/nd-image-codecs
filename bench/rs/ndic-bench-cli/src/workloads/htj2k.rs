@@ -240,6 +240,22 @@ fn ht_decode_mask(config: &BenchConfig) -> BenchOutput {
     decode_lane(config, &mask_plane(), (1024, 1024), SampleType::U8)
 }
 
+// Keep one label in sixteen to leave long runs of empty quads between edges.
+fn sparse_mask() -> Vec<i32> {
+    label_plane(1024, 1024, 16)
+        .into_iter()
+        .map(|v| if v == 0 { 255 } else { 0 })
+        .collect()
+}
+
+fn ht_encode_sparse_mask(config: &BenchConfig) -> BenchOutput {
+    encode_lane(config, &sparse_mask(), (1024, 1024), SampleType::U8)
+}
+
+fn ht_decode_sparse_mask(config: &BenchConfig) -> BenchOutput {
+    decode_lane(config, &sparse_mask(), (1024, 1024), SampleType::U8)
+}
+
 fn ht_encode_narrow(config: &BenchConfig) -> BenchOutput {
     encode_lane(
         config,
@@ -271,3 +287,5 @@ inventory::submit! { BenchEntry::new("htj2k", "mask_encode_1024", ht_encode_mask
 inventory::submit! { BenchEntry::new("htj2k", "mask_decode_1024", ht_decode_mask) }
 inventory::submit! { BenchEntry::new("htj2k", "narrow_encode_16x32768", ht_encode_narrow) }
 inventory::submit! { BenchEntry::new("htj2k", "narrow_decode_16x32768", ht_decode_narrow) }
+inventory::submit! { BenchEntry::new("htj2k", "sparse_mask_encode_1024", ht_encode_sparse_mask) }
+inventory::submit! { BenchEntry::new("htj2k", "sparse_mask_decode_1024", ht_decode_sparse_mask) }
