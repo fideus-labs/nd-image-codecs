@@ -65,6 +65,12 @@ Builder behavior (full spec:
   never decorrelation targets.
 - nd-delta places its (single) delta axis fastest-moving instead, because
   `numcodecs.delta` differences the flattened C-order stream.
+- nd-delta applies the delta to integer data types only. A float delta does
+  not read back bit for bit, so a `float32`/`float64` series is
+  `transpose → bytes → blosc`: lossless, with no cross-axis decorrelation. It
+  decorrelates no axis, so `t` stays leading, the `decorrelate` options do not
+  change its order, and only `(z-)yx` is brought last (no `transpose` at all
+  for `tczyx`). nd-zfp is the family that decorrelates floats.
 - nd-zfp maps up to 4 non-singleton chunk dimensions onto ZFP block dimensions.
 
 ## Example configurations

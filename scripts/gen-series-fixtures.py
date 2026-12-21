@@ -61,6 +61,12 @@ OPTION_CASES: list[tuple[str, list[str], list[int], str, str, dict]] = [
      {"delta_backend": "lz4"}),
     ("delta-decorr-t", ["t", "c", "z", "y", "x"], [8, 1, 32, 256, 256], "uint16", "nd-delta",
      {"decorrelate": [0]}),
+    # Floats get no delta (it would not read back bit for bit), whatever the backend.
+    ("delta-float64-lz4", ["t", "c", "z", "y", "x"], [8, 1, 32, 256, 256], "float64", "nd-delta",
+     {"delta_backend": "lz4"}),
+    # Without the delta nothing is decorrelated: the override is checked and changes nothing.
+    ("delta-float-add-c", ["t", "c", "z", "y", "x"], [8, 4, 32, 256, 256], "float32", "nd-delta",
+     {"add_decorrelate": [1]}),
     ("zfp-rate8", ["z", "y", "x"], [32, 256, 256], "float32", "nd-zfp", {"zfp_rate": 8.0}),
     ("zfp-rate6.5", ["x", "y", "z"], [256, 256, 32], "float32", "nd-zfp", {"zfp_rate": 6.5}),
 ]
@@ -73,6 +79,11 @@ ERROR_CASES: list[tuple[str, list[str], list[int], str, str, dict]] = [
     ("float-reversible-lift", ["z", "y", "x"], [32, 256, 256], "float32", "nd-lift-ht", {}),
     ("unknown-dtype", ["z", "y", "x"], [32, 256, 256], "complex64", "nd-delta", {}),
     ("decorr-x-rejected", ["z", "y", "x"], [32, 256, 256], "uint16", "nd-lift-ht", {"decorrelate": [2]}),
+    ("delta-float-decorr-x-rejected", ["z", "y", "x"], [32, 256, 256], "float32", "nd-delta",
+     {"decorrelate": [2]}),
+    # Rust's `usize` cannot hold it; Python and TypeScript must reject it too.
+    ("delta-float-decorr-negative-rejected", ["z", "y", "x"], [32, 256, 256], "float32", "nd-delta",
+     {"decorrelate": [-1]}),
     ("zfp-too-many-dims", ["t", "c", "z", "y", "x"], [8, 4, 32, 256, 256], "float32", "nd-zfp", {}),
 ]
 

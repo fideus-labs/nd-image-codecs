@@ -11,6 +11,11 @@
 //! sum. `astype` is accepted only when it equals `dtype` — the codec-series
 //! builder never emits it, and a widening `astype` would change the encoded
 //! data type.
+//!
+//! The float dtypes difference and sum in IEEE arithmetic, as numcodecs does,
+//! so a float chunk does not in general read back bit for bit. The
+//! codec-series builder emits this codec for integer data types only; the
+//! float path is here to read the stores that carry it.
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -140,7 +145,10 @@ macro_rules! delta_int {
 }
 
 /// Plain IEEE arithmetic for the float types, matching NumPy-style sequential
-/// `subtract`/`cumsum` exactly (both are element-order left folds).
+/// `subtract`/`cumsum` exactly (both are element-order left folds). Not the
+/// identity: a difference can round once neighbours are more than a factor
+/// of two apart, and the running sum can carry the error on into later
+/// values.
 macro_rules! delta_float {
     ($t:ty) => {
         DeltaElem {

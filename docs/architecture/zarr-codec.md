@@ -23,7 +23,7 @@ nd-image-codecs uses each stage deliberately:
 | --- | --- | --- |
 | `transpose` (stock) | array → array | Put the fastest/decorrelation axes where the tail codec expects them |
 | `nd_lift` (**new**) | array → array | Explicit cross-axis (z/t/c) lifting decorrelation — see [the cross-axis transform](./nd-transform.md) |
-| `numcodecs.delta` (stock) | array → array | Single-axis differencing (nd-delta family) |
+| `numcodecs.delta` (stock) | array → array | Single-axis differencing (nd-delta family, integer data types) |
 | `htj2k` (**new**) | array → bytes | Compress each trailing 2D plane as an independent Part 1/15 codestream + coefficient-plane index |
 | `zfp` (**registered**) | array → bytes | ZFP 1D–4D blocks + brick index — see [the Rust ZFP port](./zfp.md) |
 | `bytes`, `blosc`, `crc32c` (stock) | array→bytes / bytes→bytes | Endianness, entropy backend, checksums |

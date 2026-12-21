@@ -523,6 +523,12 @@ export class NdZfp {
 export type Family = "nd-delta" | "nd-lift-ht" | "nd-zfp";
 
 export interface CodecSeriesOptions {
+  /**
+   * Dimension indices to decorrelate, replacing the defaults (`z`, and `t`
+   * when its chunk size is not 1). An nd-delta series for a float data type
+   * has no delta and decorrelates along no axis: the three decorrelation
+   * options are checked but do not change its order.
+   */
   decorrelate?: number[];
   addDecorrelate?: number[];
   removeDecorrelate?: number[];
@@ -582,7 +588,8 @@ function reshapeGroups(shape: number[]): number[][] {
  * @param axes Axis identifier per dimension in order, e.g. `["t","c","z","y","x"]`.
  * @param chunkShape Chunk size per dimension (same order as `axes`).
  * @param dtype Zarr v3 data-type name, e.g. `"uint16"`.
- * @param family One of `"nd-delta"`, `"nd-lift-ht"`, `"nd-zfp"`.
+ * @param family One of `"nd-delta"`, `"nd-lift-ht"`, `"nd-zfp"`. nd-delta emits no
+ *   `numcodecs.delta` for a float `dtype`: float deltas would not read back bit for bit.
  */
 export function codecSeries(
   axes: string[],
@@ -617,7 +624,8 @@ export function codecSeries(
   const dt = DTYPES[dtype];
   if (!dt) throw new Error(`unsupported dtype ${JSON.stringify(dtype)}`);
   const [npDtype, itemsize] = dt;
-  if (family === "nd-lift-ht" && npDtype.includes("f") && reversible) {
+  const isFloat = npDtype.includes("f");
+  if (family === "nd-lift-ht" && isFloat && reversible) {
     throw new Error(`nd-lift-ht reversible coding needs an integer dtype, got ${dtype}`);
   }
 
@@ -631,12 +639,20 @@ export function codecSeries(
     decorr = decorr.filter((d) => !removeDecorrelate.includes(d));
   }
   for (const d of decorr) {
-    if (d >= ndim) throw new Error(`invalid decorrelation dimension ${d}`);
+    if (d < 0 || d >= ndim) throw new Error(`invalid decorrelation dimension ${d}`);
     if (d === x || d === y) {
       throw new Error("the primary spatial axes (x, y) are decorrelated by the 2D codec itself");
     }
   }
   decorr = [...new Set(decorr)].sort((a, b) => a - b);
+  // nd-delta differences integers only: a float difference can round, and
+  // the running sum that undoes it can carry the error on into later
+  // values. With no delta, a float series transforms no axis, so its
+  // decorrelation set is empty whatever the overrides (checked above): `t`
+  // stays leading, as an axis that is not transformed does, and the order
+  // is the plain `(z)yx` one.
+  const delta = family === "nd-delta" && !isFloat;
+  if (family === "nd-delta" && !delta) decorr = [];
 
   const tGrouped = t !== undefined && chunkShape[t] > 1 && decorr.includes(t);
   const trailing: number[] = [];
@@ -647,7 +663,9 @@ export function codecSeries(
   let order = [...Array(ndim).keys()].filter((d) => !trailing.includes(d) && !extra.includes(d));
   order = order.concat(extra, trailing);
 
-  if (family === "nd-delta") {
+  // nd-delta: numcodecs.delta differences the flattened chunk, so the delta
+  // axis must be the fastest-moving one.
+  if (delta) {
     const a = [z, t].find((d): d is number => d !== undefined && decorr.includes(d));
     if (a !== undefined) order = order.filter((d) => d !== a).concat(a);
   }
@@ -659,7 +677,7 @@ export function codecSeries(
   const posOf = (d: number): number => order.indexOf(d);
 
   if (family === "nd-delta") {
-    codecs.push({ name: "numcodecs.delta", configuration: { dtype: npDtype } });
+    if (delta) codecs.push({ name: "numcodecs.delta", configuration: { dtype: npDtype } });
     codecs.push({ name: "bytes", configuration: { endian: "little" } });
     codecs.push({
       name: "blosc",

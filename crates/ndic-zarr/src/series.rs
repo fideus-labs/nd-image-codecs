@@ -5,7 +5,8 @@
 //! chunk shape, [`codec_series`] produces the codec list for one of the three
 //! nd-image-codecs families:
 //!
-//! - **nd-delta** — `transpose → numcodecs.delta → bytes → blosc(bitshuffle, zstd|lz4)`
+//! - **nd-delta** — `transpose → numcodecs.delta → bytes → blosc(bitshuffle, zstd|lz4)`;
+//!   no `numcodecs.delta` for a float data type, whose deltas would not read back exactly
 //! - **nd-lift-ht** — `transpose → nd_lift → htj2k`
 //! - **nd-zfp** — `transpose → reshape → zfp`
 //!
@@ -47,7 +48,10 @@ impl Axis {
 /// Which nd-image-codecs family the series targets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
-    /// `transpose → delta → bitshuffle → zstd/lz4` from existing codecs.
+    /// `transpose → delta → bitshuffle → zstd/lz4` from existing codecs. A float data type
+    /// gets no delta: float differences can round, and the chunk then does not read back bit
+    /// for bit. With no delta it decorrelates along no axis, so [`Decorrelate`] is checked
+    /// but does not change its order.
     NdDelta,
     /// `transpose → nd_lift → htj2k` coefficient planes.
     NdLiftHt,
@@ -243,7 +247,8 @@ pub fn codec_series(spec: &SeriesSpec) -> Result<Vec<Value>, SeriesError> {
             dtype: spec.dtype.clone(),
             family: spec.family,
         })?;
-    if spec.family == Family::NdLiftHt && np_dtype.contains('f') {
+    let is_float = np_dtype.contains('f');
+    if spec.family == Family::NdLiftHt && is_float {
         // Float planes need the lossy path; reversible HT coding is integer.
         if spec.reversible {
             return Err(SeriesError::UnsupportedDtype {
@@ -286,6 +291,16 @@ pub fn codec_series(spec: &SeriesSpec) -> Result<Vec<Value>, SeriesError> {
     }
     decorr.sort_unstable();
     decorr.dedup();
+    // nd-delta differences integers only: a float difference can round, and
+    // the running sum that undoes it can carry the error on into later
+    // values. With no delta, a float series transforms no axis, so its
+    // decorrelation set is empty whatever the overrides (checked above): `t`
+    // stays leading, as an axis that is not transformed does, and the order
+    // is the plain `(z)yx` one.
+    let delta = spec.family == Family::NdDelta && !is_float;
+    if spec.family == Family::NdDelta && !delta {
+        decorr.clear();
+    }
 
     // -- target dimension order -------------------------------------------
     // [ leading (original order) ... , extra decorrelated ... , t?, z?, y, x ]
@@ -314,9 +329,7 @@ pub fn codec_series(spec: &SeriesSpec) -> Result<Vec<Value>, SeriesError> {
 
     // nd-delta: numcodecs.delta differences the flattened chunk, so the delta
     // axis must be the fastest-moving one — move it last.
-    if spec.family == Family::NdDelta
-        && let Some(a) = [z, t].into_iter().flatten().find(|d| decorr.contains(d))
-    {
+    if delta && let Some(a) = [z, t].into_iter().flatten().find(|d| decorr.contains(d)) {
         order.retain(|&d| d != a);
         order.push(a);
     }
@@ -333,10 +346,12 @@ pub fn codec_series(spec: &SeriesSpec) -> Result<Vec<Value>, SeriesError> {
     let pos_of = |d: usize| order.iter().position(|&o| o == d).unwrap_or(d);
     match spec.family {
         Family::NdDelta => {
-            codecs.push(json!({
-                "name": "numcodecs.delta",
-                "configuration": { "dtype": np_dtype }
-            }));
+            if delta {
+                codecs.push(json!({
+                    "name": "numcodecs.delta",
+                    "configuration": { "dtype": np_dtype }
+                }));
+            }
             codecs.push(json!({
                 "name": "bytes",
                 "configuration": { "endian": "little" }
@@ -509,6 +524,70 @@ mod tests {
         assert_eq!(codecs[3]["name"], "blosc");
         assert_eq!(codecs[3]["configuration"]["cname"], json!("zstd"));
         assert_eq!(codecs[3]["configuration"]["typesize"], json!(2));
+    }
+
+    #[test]
+    fn delta_family_skips_the_delta_for_floats() {
+        // Float deltas do not read back exactly, so the series is bitshuffle + blosc alone. With
+        // nothing transformed, a chunked `t` stays leading and `tczyx` needs no transpose.
+        for (dtype, typesize) in [("float32", 4), ("float64", 8)] {
+            let spec = SeriesSpec::new(tczyx(), vec![8, 1, 32, 256, 256], dtype, Family::NdDelta);
+            let codecs = codec_series(&spec).unwrap();
+            let names: Vec<_> = codecs.iter().map(|c| c["name"].as_str().unwrap()).collect();
+            assert_eq!(names, ["bytes", "blosc"], "{dtype}");
+            assert_eq!(codecs[1]["configuration"]["shuffle"], json!("bitshuffle"));
+            assert_eq!(codecs[1]["configuration"]["typesize"], json!(typesize));
+        }
+    }
+
+    #[test]
+    fn float_delta_family_decorrelates_no_axis() {
+        // The overrides are checked as for any family, but a float nd-delta series transforms no
+        // axis, so they do not change its order: only `(z)yx` is brought last.
+        let base = SeriesSpec::new(
+            tczyx(),
+            vec![8, 4, 32, 256, 256],
+            "float32",
+            Family::NdDelta,
+        );
+        for decorrelate in [
+            Decorrelate::Defaults,
+            Decorrelate::Exact(vec![0, 1]),
+            Decorrelate::Adjust {
+                add: vec![1],
+                remove: vec![],
+            },
+        ] {
+            let spec = SeriesSpec {
+                decorrelate: decorrelate.clone(),
+                ..base.clone()
+            };
+            let names: Vec<_> = codec_series(&spec)
+                .unwrap()
+                .iter()
+                .map(|c| c["name"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(names, ["bytes", "blosc"], "{decorrelate:?}");
+        }
+        let axes = vec![
+            Axis::new(0, "z"),
+            Axis::new(1, "c"),
+            Axis::new(2, "y"),
+            Axis::new(3, "x"),
+        ];
+        let spec = SeriesSpec::new(axes, vec![16, 3, 256, 256], "float64", Family::NdDelta);
+        assert_eq!(
+            codec_series(&spec).unwrap()[0],
+            json!({ "name": "transpose", "configuration": { "order": [1, 0, 2, 3] } })
+        );
+        let spec = SeriesSpec {
+            decorrelate: Decorrelate::Exact(vec![3]),
+            ..base
+        };
+        assert!(matches!(
+            codec_series(&spec),
+            Err(SeriesError::InvalidDecorrelation(3, _))
+        ));
     }
 
     #[test]

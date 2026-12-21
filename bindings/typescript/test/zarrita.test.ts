@@ -70,6 +70,41 @@ describe("zarrita adapters (nd-delta, pure JS)", () => {
     const result = await roundtrip("nd-delta", "uint64", data);
     expect(cOrder(result)).toEqual([...data]);
   });
+
+  it("reads a store with the float delta series the builder used to write", async () => {
+    // The `float32` `(z, y, x)` series from before issue #48, through an
+    // array: the transpose puts `z` fastest, so the delta runs down the
+    // column `x = 0`, then on into `x = 1`. The values read back are
+    // zarr-python 3.4.2's with numcodecs 0.17.1, as in the Rust test
+    // `reads_a_float_delta_store_as_numcodecs_does`.
+    const store = new Map<string, Uint8Array>();
+    const arr = await zarrita.create(store, {
+      shape: [4, 1, 2],
+      chunkShape: [4, 1, 2],
+      dtype: "float32",
+      codecs: [
+        { name: "transpose", configuration: { order: [1, 2, 0] } },
+        { name: "numcodecs.delta", configuration: { dtype: "<f4" } },
+        { name: "bytes", configuration: { endian: "little" } },
+        {
+          name: "blosc",
+          configuration: { cname: "zstd", clevel: 5, shuffle: "bitshuffle", typesize: 4, blocksize: 0 },
+        },
+      ],
+      fillValue: 0,
+    });
+    const data = Float32Array.from([1e8, 2.5, 1, -0, 0.5, 7, -3.25, 0.25]);
+    const read = new Uint32Array(Float32Array.from([1e8, 1.5, 0, -1, -0.5, 6, -4.25, -0.75]).buffer);
+    await zarrita.set(arr, null, { data, shape: [4, 1, 2], stride: [2, 2, 1] });
+    const opened = await zarrita.open(store, { kind: "array" });
+    const words = (result: { data: unknown; shape: number[]; stride: number[] }) => {
+      const floats = result.data as Float32Array;
+      return cOrder({ ...result, data: new Uint32Array(floats.buffer, floats.byteOffset, floats.length) });
+    };
+    expect(words(await zarrita.get(opened))).toEqual([...read]);
+    const sub = await zarrita.get(opened, [zarrita.slice(1, 3), null, null]);
+    expect(words(sub)).toEqual([...read.subarray(2, 6)]);
+  });
 });
 
 describe.skipIf(!wasmBuilt)("zarrita adapters (WASM families)", () => {

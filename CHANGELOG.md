@@ -1,3 +1,30 @@
+## Unreleased
+
+### 💥 Breaking Changes
+
+- **zarr**: an nd-delta series for `float32` or `float64` has no `numcodecs.delta`
+
+  `codec_series` built `transpose → numcodecs.delta → bytes → blosc` for a float
+  data type, with the delta axis moved to the fastest position. It now builds
+  `transpose → bytes → blosc`, from the Rust, Python and TypeScript builders and
+  `ndic series` alike. With no delta the series decorrelates no axis, so `t`
+  stays leading and the `transpose` only brings `(z)yx` last (a `tczyx` array
+  has none); the `decorrelate` options are checked but change nothing. Integer
+  data types are unchanged. A float delta can round once neighbouring values
+  are more than a factor of two apart, and the running sum that decodes it can
+  carry the error on into later values, so the old series did not
+  read back the values written (issue #48). An array already written keeps its
+  own metadata and still opens, `numcodecs.delta` included, and gives the
+  values it always gave, rounding included; only writing the source data again
+  stores it exactly. Migration: code that expects `numcodecs.delta` in a float
+  series, the delta axis last in its transpose, or `t` and other decorrelated
+  axes grouped next to `z`, no longer finds any of them. For float data that
+  should be decorrelated across `z`/`t`, use nd-zfp.
+
+### 🐛 Bug Fixes
+
+- **zarr**: leave the delta out of nd-delta for floats, which it did not store exactly
+
 ## v0.4.0 (2026-12-17)
 
 ### 💥 Breaking Changes

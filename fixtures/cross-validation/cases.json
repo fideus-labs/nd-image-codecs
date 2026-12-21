@@ -43,6 +43,23 @@
       "family": "nd-delta"
     },
     {
+      "name": "delta-tczyx-float32",
+      "shape": [4, 2, 6, 24, 24],
+      "axes": ["t", "c", "z", "y", "x"],
+      "chunk_shape": [2, 1, 3, 12, 12],
+      "dtype": "float32",
+      "family": "nd-delta"
+    },
+    {
+      "name": "delta-xyz-float64-lz4",
+      "shape": [20, 20, 6],
+      "axes": ["x", "y", "z"],
+      "chunk_shape": [10, 10, 3],
+      "dtype": "float64",
+      "family": "nd-delta",
+      "options": { "delta_backend": "lz4" }
+    },
+    {
       "name": "lift-ht-zcyx-uint16",
       "shape": [8, 2, 32, 32],
       "axes": ["z", "c", "y", "x"],
