@@ -244,33 +244,82 @@ def test_a_base_that_cannot_be_found_says_so_in_markdown():
     )
 
 
-def test_in_a_fabro_run_the_report_of_a_run_that_broke_names_its_log(tmp_path):
-    # --fabro writes into .fidfab/ of the checkout it is in: a repository of its own, so
-    # that this checkout's review files are left alone. run.env is there, so the wrapper
-    # does not ask fidfab-state for one.
-    scripts = tmp_path / "scripts"
-    scripts.mkdir()
+FIDFAB_STATE_STUB = """#!/usr/bin/env bash
+echo "$1" >> "$FIDFAB_STATE_CALLS"
+echo "fidfab-state wrote this on stdout"
+[[ "$1" == stage ]] && exit "$FIDFAB_STATE_STAGE_STATUS"
+exit 1
+"""
+
+
+def run_fabro(tmp_path, *, run_env=True, stage_status=0):
+    """`--fabro` against a base that is not there, in a repository of its own.
+
+    --fabro writes into .fidfab/ of the checkout it is in, so this checkout's review files
+    are left alone. fidfab-state is a stub that writes each subcommand it is given to
+    tmp_path/calls and something on stdout, and exits with stage_status for `stage` and
+    1 (no note to restore) for anything else.
+    """
+    checkout = tmp_path / "checkout"
+    scripts = checkout / "scripts"
+    scripts.mkdir(parents=True)
     (scripts / "bench-ab.sh").write_text(SCRIPT.read_text())
     (scripts / "bench-ab.sh").chmod(0o755)  # the wrapper runs "$0"
-    (tmp_path / ".fidfab").mkdir()
-    (tmp_path / ".fidfab" / "run.env").write_text("")
-    git = ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+    (checkout / ".fidfab").mkdir()
+    if run_env:
+        (checkout / ".fidfab" / "run.env").write_text("")
+    git = ["git", "-C", str(checkout), "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "fidfab-state").write_text(FIDFAB_STATE_STUB)
+    (bin_dir / "fidfab-state").chmod(0o755)
     env = {k: v for k, v in os.environ.items() if k not in LOG_VARS}
-
-    run = subprocess.run(
+    env.update(
+        PATH=f"{bin_dir}{os.pathsep}{env['PATH']}",
+        FIDFAB_STATE_CALLS=str(tmp_path / "calls"),
+        FIDFAB_STATE_STAGE_STATUS=str(stage_status),
+    )
+    return subprocess.run(
         ["bash", str(scripts / "bench-ab.sh"), "--fabro", "no-such-base-rev"],
-        cwd=tmp_path,
+        cwd=checkout,
         env=env,
         capture_output=True,
         text=True,
         check=False,
     )
 
+
+@pytest.mark.parametrize(
+    ("run_env", "stage_status", "calls"),
+    [
+        # The stage notes the checkpoint before it, as fidfab's own helpers do (fidfab#63).
+        (True, 0, ["stage"]),
+        (False, 0, ["stage"]),
+        # An image older than `stage` refuses it with 2: restore, when run.env is missing.
+        (True, 2, ["stage"]),
+        (False, 2, ["stage", "restore"]),
+    ],
+)
+def test_in_a_fabro_run_fidfab_state_sees_the_stage_start_off_stdout(
+    tmp_path, run_env, stage_status, calls
+):
+    run = run_fabro(tmp_path, run_env=run_env, stage_status=stage_status)
+
+    assert run.returncode == 0, run.stderr
+    assert (tmp_path / "calls").read_text().split() == calls
+    # Its last line is the label the graph routes on.
+    assert "fidfab-state wrote this" not in run.stdout
+    assert run.stdout.splitlines()[-1] == '{"preferred_next_label":"regressed"}'
+
+
+def test_in_a_fabro_run_the_report_of_a_run_that_broke_names_its_log(tmp_path):
+    run = run_fabro(tmp_path)
+
     assert run.returncode == 0, run.stderr
     assert run.stdout.splitlines()[-1] == '{"preferred_next_label":"regressed"}'
-    reviews = tmp_path / ".fidfab" / "reviews"
+    reviews = tmp_path / "checkout" / ".fidfab" / "reviews"
     # The run's own notice, once, naming the file its error is in.
     assert (reviews / "benchmark.md").read_text() == (
         "### Benchmarks: ⚠️ could not run\n\n"

@@ -42,8 +42,8 @@ a Docker sandbox image and tests. Keep the following in mind.
   the node that takes it off (`unmark`). Nothing reads the label, so each of the two has an
   `outcome=failed` edge to where it leads anyway.
 - `tests/test-pipeline-order.sh` must pass after any change to a workflow graph or to a prompt
-  that addresses a review or answers a review thread, `pr-steward.fabro`, a `fidfab-pr-*`
-  helper, `quote.jq` or `checks.jq` (`validate-workflows.sh` runs it too).
+  that addresses a review or answers a review thread, `pull-request.md`, `pr-steward.fabro`, a
+  `fidfab-pr-*` helper, `quote.jq` or `checks.jq` (`validate-workflows.sh` runs it too).
   `small`, `medium` and `verify`
   run coverage, the ponytail review (`simplify.fabro`), the Codex review, the Claude review, the
   CodeRabbit review, the security review, the personal-data audit, commit and PR, the steward and
@@ -61,6 +61,19 @@ a Docker sandbox image and tests. Keep the following in mind.
   decision in the reply and decide again on the code as it is now.
   The record of a new review takes a name that ends in `-response.md`. The test checks
   this only for names with `response` in them; it does not see a record named without the word.
+  The pull request stage publishes the records that pattern takes, of every pass, as one pull
+  request artifact, `review-records`, by name and without a commit, before it writes the
+  description, which links it; a comment on the pull request is only the way out where GitHub
+  refuses the artifact, and the prompt names `gh pr comment` once, after the request, in the
+  sentence of that refusal, whose condition the test pins up to its parenthesis. The request
+  takes `-i --jq .number`: the retry before the comment waits for GitHub's rate-limit
+  headers (`Retry-After`, `x-ratelimit-reset`), which gh prints only with `-i`. After a
+  request without an answer the prompt looks whether GitHub has it with two commands, which
+  the test runs against a stub of gh: they print only the number of the run's own artifact
+  (its account's, by GraphQL's `viewer`, tied to no commit) or the URL of its own comment
+  that holds the file's text, `\r\n` and whitespace at its end aside, and gh's error where it
+  fails, which an empty output would pass off as "none". They are the stage's only reads of
+  the pull request's artifacts and comments, which anyone may write, and the prompt says so.
   The gated steward reads these records without a person screening them, so nothing written
   from the pull request or by the steward takes such a name or goes into
   `.fidfab/reviews-<n>/`: the test fails when the steward's prompts or a partial they include,
@@ -122,7 +135,7 @@ a Docker sandbox image and tests. Keep the following in mind.
   `docker/config/codex-config.toml`.
 - `tests/test-pr-steward.sh` must pass after any change to `fidfab-pr-status`,
   `fidfab-pr-reply`, `fidfab-pr-commits`, `fidfab-pr-wait`, `fidfab-pr-label`, `quote.jq`,
-  `checks.jq`, the mark, wait, backoff or publish node of `pr-steward.fabro`, `pr-steward.md`,
+  `checks.jq`, the mark, wait, backoff, auto or publish node of `pr-steward.fabro`, `pr-steward.md`,
   `pr-steward-revise.md`, `partials/steward-replies.md` or a workflow graph's `stall_timeout`.
   Only `fidfab-pr-reply` resolves a review thread or replies to
   one, from the checkout's top level wherever it is started, in one order: push, resolve, reply. It
@@ -161,11 +174,30 @@ a Docker sandbox image and tests. Keep the following in mind.
   `fidfab-pr-reply --preview` says of a commit (held, or already on the branch) it reads from
   the bundle and from `.fidfab/reviews/pr-head`, and whether GitHub has it from a fetch, never
   from `@{u}`.
+  `steward_auto` names reviewers whose threads take neither gate, and `fidfab-pr-status` alone
+  says which threads those are (label `auto`), never an agent: every comment the listing shows
+  of the thread is written by one of them (one at least), or by the viewer with the marker, and
+  last edited by nobody else, each by login and kind of account (`app/<slug>` is the `Bot`, a bare login the
+  `User`: GraphQL gives a Bot's login without `[bot]`, and a user may take an App's slug as
+  login; cli/cli review comments, read on 2026-12-15). A round is `auto` only when every thread
+  that awaits a reply is such a thread and no draft's held commits or replies wait for a
+  human's approval (no edge leads from such a draft to a status check but through `publish`,
+  and the check does not rest on that), and then the listing and `pr-threads.json` hold those
+  alone. Its stage has the draft's prompt and leads to `publish`, so the hold, the push before
+  any reply and the refusals stay as on the gated path; a failure or a refusal leads to the
+  human. `auto` is the first target of `status` and `wait` by name, so their `done` edges carry
+  the weight: a label without an edge ends the steward, and starts no agent. A comment its
+  author deleted is in no listing, so the rule does not see a stranger who had an approved bot
+  answer in its own thread; only the bot's own settings keep strangers from it
+  (`chat.allow_non_org_members: false` in `.coderabbit.yaml`). The prompts say what an unscreened listing is, not that a human screened it: that is
+  the listing's to say.
 - `tests/test-review-wrappers.sh` must pass after any change to `fidfab-codex-acp`,
   `fidfab-coderabbit`, `fidfab-walls`, `preflight.fabro` or the credential step of `fidfab-bootstrap`.
 - `tests/test-fork-state.sh` must pass after any change to `fidfab-state`, to a helper that
   reads `.fidfab/` or to a script node that names it; each such helper and node restores it first
-  (`fidfab-state restore`) when `run.env` is missing, since a fork may start at it.
+  (`fidfab-state stage`, which restores when `run.env` is missing), since a fork may start at it,
+  and notes the checkpoint before its stage where the hooks did not. Not at a stage's end: the
+  stage's own checkpoint does not exist yet, and the one before would get a state one stage too new.
 - Every workflow graph sets `on_failure="exit"`, and every `workflow.toml` has the
   `fidfab-state save` hooks and excludes Fabro's hook context files from the checkpoints, never
   `.fidfab/` (`validate-workflows.sh` checks both).
@@ -261,7 +293,10 @@ a Docker sandbox image and tests. Keep the following in mind.
   - `checkpoint_saved` never runs.
   - `stage_complete` runs after the stage's checkpoint commit.
   - A forked run runs its hooks seldom if at all (none for its first stages, `stage_start` reported
-    "no sandbox environment"), so the helpers restore, not a hook.
+    "no sandbox environment"), so the helpers restore, not a hook, and save as their stage starts.
+    Since Fabro 0.444 `fabro rewind` starts a new run ID as well, without a start checkpoint, and
+    its hooks seldom run either. The review loop counts its passes from the checkpoints for that
+    reason.
   - Hooks see `FABRO_RUN_ID=petri`; the run id is the checkpoint's `Fabro-Run:` trailer.
   - Each hook writes a `.fabro-hook-context-*.json` into the workspace, which checkpoints commit
     unless `[run.checkpoint] exclude_globs` lists it. The server honours `exclude_globs` even
@@ -328,6 +363,21 @@ a Docker sandbox image and tests. Keep the following in mind.
   push a workflow file either, which is why CI's Fabro pin is a file of its own, and CI on a
   pull request that token opened waits for a person's approval (GitHub's documentation,
   2026-12-07).
+- A pull request artifact (GitHub's public preview of 2026-12-15, on `github.com`: a Markdown
+  or HTML document in the pull request's Artifacts tab, which a person sees after enabling the
+  feature preview) takes one request, `PUT /repos/{owner}/{repo}/pulls/<n>/artifacts/<name>`
+  with `body`, `type` (`generic`, Markdown, unless `embedded_html`) and an optional
+  `commit_oid`, under the Pull requests write permission, an installation token's included.
+  By name it creates the caller's own artifact or saves a new version of it (`201`, `200`),
+  never another account's; the page is `<PR URL>/artifacts/<number>`, with the answer's
+  `number`. The default listing has, of each artifact, the version of the pull request's head
+  commit, else the one without a commit, else nothing: what is to stay listed while the head
+  moves is published without `commit_oid`. The `gh-pr-artifact` extension is a client of the
+  same request and sends the head commit unless told `--commit ''`; `gh api -F body=@<file>`
+  sends it without the extension (GitHub's OpenAPI description and the extension's
+  `client.go` at v0.5.1, read on 2026-12-17; probes with gh 2.106.1 that created nothing: the
+  listing answers `200`, the `PUT` `404` for a pull request that does not exist and `422` for
+  a name it does not take. A `PUT` that succeeds was not probed).
 - `fabro install github` only registers a new App. An existing one takes
   `[server.integrations.github]` written by hand (`strategy = "app"`, `app_id` as a string,
   `client_id`, `slug`) and the vault secrets `GITHUB_APP_PRIVATE_KEY` (`--type file`, base64
