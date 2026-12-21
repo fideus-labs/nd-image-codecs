@@ -125,6 +125,7 @@ fn apply_axis<T: PlaneSample>(chunk: &mut [T], shape: &[usize], step: &AxisTrans
     let group = effective_group(step.group, len);
     let mut tmp = match step.kind {
         LiftKind::Delta => Vec::new(), // delta lifts in place
+        LiftKind::Lift53 if fwd => vec![T::ZERO; (group / 2) * inner],
         LiftKind::Haar | LiftKind::Lift53 => vec![T::ZERO; group * inner],
     };
     for slab in chunk.chunks_mut(len * inner) {
@@ -139,7 +140,7 @@ fn apply_axis<T: PlaneSample>(chunk: &mut [T], shape: &[usize], step: &AxisTrans
                     kernel::haar_inverse(seg, inner, &mut tmp[..seg.len()], step.levels);
                 }
                 (LiftKind::Lift53, true) => {
-                    kernel::lift53_forward(seg, inner, &mut tmp[..seg.len()], step.levels);
+                    kernel::lift53_forward(seg, inner, &mut tmp, step.levels);
                 }
                 (LiftKind::Lift53, false) => {
                     kernel::lift53_inverse(seg, inner, &mut tmp[..seg.len()], step.levels);

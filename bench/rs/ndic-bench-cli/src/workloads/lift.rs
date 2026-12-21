@@ -1,6 +1,6 @@
 //! `inventory`-registered `ndic-lift` transform workloads.
 //!
-//! One entry per direction over a deterministic, z-correlated synthetic
+//! Entries in each direction over a deterministic, z-correlated synthetic
 //! volume. Entries participate only in the `nd-lift` config family
 //! (`nd-lift-delta-zstd`, `nd-lift-53-zstd`) and return an empty output —
 //! which the driver skips — for every other lane. The transform kind follows
@@ -16,10 +16,14 @@ const WARMUP: usize = 3;
 const SAMPLES: usize = 30;
 
 inventory::submit! {
-    BenchEntry::new("lift", "forward_zyx_32x64x64", bench_forward)
+    BenchEntry::new("lift", "forward_zyx_32x64x64", |cfg| bench_forward(cfg, SHAPE))
 }
 inventory::submit! {
     BenchEntry::new("lift", "inverse_zyx_32x64x64", bench_inverse)
+}
+
+inventory::submit! {
+    BenchEntry::new("lift", "forward_zyx_17x256x256", |cfg| bench_forward(cfg, [17, 256, 256]))
 }
 
 /// The z-transform the config describes, or `None` when the config is not an
@@ -44,8 +48,8 @@ fn steps_for(cfg: &BenchConfig) -> Option<[AxisTransform; 1]> {
 
 /// A deterministic smooth-in-z volume with mild noise: the structure the
 /// transform is designed to decorrelate, generated outside the timed region.
-fn zstack() -> Vec<i32> {
-    let [nz, ny, nx] = SHAPE;
+fn zstack(shape: [usize; 3]) -> Vec<i32> {
+    let [nz, ny, nx] = shape;
     let mut samples = Vec::with_capacity(nz * ny * nx);
     let mut noise: u32 = 0x9e37_79b9;
     for z in 0..nz {
@@ -69,16 +73,16 @@ fn elapsed_ns(start: std::time::Instant) -> u64 {
     u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
 }
 
-fn bench_forward(cfg: &BenchConfig) -> BenchOutput {
+fn bench_forward(cfg: &BenchConfig, shape: [usize; 3]) -> BenchOutput {
     let Some(steps) = steps_for(cfg) else {
         return BenchOutput::default();
     };
-    let original = zstack();
+    let original = zstack(shape);
     let mut raw_ns = Vec::with_capacity(SAMPLES);
     for i in 0..WARMUP + SAMPLES {
         let mut chunk = original.clone();
         let start = std::time::Instant::now();
-        forward(&mut chunk, &SHAPE, &steps).expect("bench volume is in budget");
+        forward(&mut chunk, &shape, &steps).expect("bench volume is in budget");
         let ns = elapsed_ns(start);
         if i >= WARMUP {
             raw_ns.push(ns);
@@ -92,7 +96,7 @@ fn bench_inverse(cfg: &BenchConfig) -> BenchOutput {
     let Some(steps) = steps_for(cfg) else {
         return BenchOutput::default();
     };
-    let mut coeffs = zstack();
+    let mut coeffs = zstack(SHAPE);
     forward(&mut coeffs, &SHAPE, &steps).expect("bench volume is in budget");
     let mut raw_ns = Vec::with_capacity(SAMPLES);
     for i in 0..WARMUP + SAMPLES {
