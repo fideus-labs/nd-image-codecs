@@ -290,12 +290,21 @@ export class DenseDeltaZarrita {
     return new DenseDeltaZarrita(meta);
   }
 
+  /**
+   * A dense output chunk holding the input's first element, which both
+   * directions copy. As bytes, like numcodecs: through a JavaScript number, a
+   * `float32` signalling NaN would come out quieted.
+   */
+  #startFrom(chunk: ZarritaChunk): Record<number, unknown> & { length: number } {
+    const n = chunk.data.length;
+    const out = new (typedArrayFor(this.#meta.dataType))(new ArrayBuffer(chunk.data.byteLength), 0, n);
+    if (n > 0) new Uint8Array(out.buffer).set(chunkBytes(chunk).subarray(0, chunk.data.byteLength / n));
+    return out as unknown as Record<number, unknown> & { length: number };
+  }
+
   async encode(chunk: ZarritaChunk): Promise<ZarritaChunk> {
-    const Elem = typedArrayFor(this.#meta.dataType);
     const src = chunk.data as unknown as Record<number, never> & { length: number };
-    const out = new Elem(new ArrayBuffer(chunk.data.byteLength), 0, chunk.data.length) as
-      unknown as Record<number, unknown> & { length: number };
-    if (src.length > 0) out[0] = src[0];
+    const out = this.#startFrom(chunk);
     for (let i = 1; i < src.length; i++) {
       // BigInt for the 64-bit dtypes, number otherwise — same-typed pairs.
       out[i] = (src[i] as never) - (src[i - 1] as never);
@@ -304,11 +313,8 @@ export class DenseDeltaZarrita {
   }
 
   async decode(chunk: ZarritaChunk): Promise<ZarritaChunk> {
-    const Elem = typedArrayFor(this.#meta.dataType);
     const src = chunk.data as unknown as Record<number, never> & { length: number };
-    const out = new Elem(new ArrayBuffer(chunk.data.byteLength), 0, chunk.data.length) as
-      unknown as Record<number, unknown> & { length: number };
-    if (src.length > 0) out[0] = src[0];
+    const out = this.#startFrom(chunk);
     for (let i = 1; i < src.length; i++) {
       // Read the previous partial back out of the typed array so the
       // accumulator wraps to the dtype at every step, like NumPy's cumsum.
@@ -374,28 +380,47 @@ export class TransposeZarrita {
   }
 
   async encode(chunk: ZarritaChunk): Promise<ZarritaChunk> {
-    const rank = chunk.shape.length;
     const n = chunk.shape.reduce((a, b) => a * b, 1);
-    const src = chunk.data as unknown as Record<number, unknown> & {
-      constructor: new (n: number) => ZarritaChunk["data"];
-    };
-    const out = new src.constructor(n) as unknown as Record<number, unknown>;
+    // zarrita's string arrays take the characters per element first.
+    const src = chunk.data as unknown as { chars?: number; constructor: new (...a: number[]) => ZarritaChunk["data"] };
+    const out = src.chars === undefined ? new src.constructor(n) : new src.constructor(src.chars, n);
+    // Move bits, not values: reading a float element makes a JavaScript
+    // number, which quiets a signalling NaN. A chunk over a buffer (typed
+    // arrays, zarrita's `BoolArray` and string arrays) is copied as unsigned
+    // words, `per` to an element; a plain `Array` (`string`, `v2:object`)
+    // element by element.
+    let per = 1;
+    let from = chunk.data as unknown as ArrayLike<unknown>;
+    let to = out as unknown as Record<number, unknown>;
+    if (typeof chunk.data.byteLength === "number") {
+      const width = chunk.data.byteLength / Math.max(chunk.data.length, 1);
+      const Word = [Uint32Array, Uint16Array, Uint8Array].find(
+        (w) => width % w.BYTES_PER_ELEMENT === 0 && chunk.data.byteOffset % w.BYTES_PER_ELEMENT === 0,
+      ) as typeof Uint8Array;
+      per = width / Word.BYTES_PER_ELEMENT;
+      const words = (data: ZarritaChunk["data"]) =>
+        new Word(data.buffer, data.byteOffset, data.byteLength / Word.BYTES_PER_ELEMENT);
+      from = words(chunk.data);
+      to = words(out);
+    }
     // Walk the stored (transposed C) order; read the source through its own
     // strides, so dense chunks and strided views both reorder correctly.
     const storedShape = this.#order.map((d) => chunk.shape[d]);
     const srcStride = this.#order.map((d) => chunk.stride[d]);
+    const rank = storedShape.length;
     const index = new Array<number>(rank).fill(0);
     for (let s = 0; s < n; s++) {
       let offset = 0;
       for (let d = 0; d < rank; d++) offset += index[d] * srcStride[d];
-      out[s] = src[offset];
+      if (per === 1) to[s] = from[offset];
+      else for (let k = 0; k < per; k++) to[s * per + k] = from[offset * per + k];
       for (let d = rank - 1; d >= 0; d--) {
         if (++index[d] < storedShape[d]) break;
         index[d] = 0;
       }
     }
     return {
-      data: out as never,
+      data: out,
       shape: chunk.shape,
       stride: this.#storedStride(chunk.shape),
     };

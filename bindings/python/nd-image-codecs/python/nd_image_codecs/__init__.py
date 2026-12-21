@@ -297,7 +297,10 @@ def codec_series(
     dtype:
         Zarr v3 data-type name, e.g. ``"uint16"``.
     family:
-        ``"nd-delta"``, ``"nd-lift-ht"``, or ``"nd-zfp"``.
+        ``"nd-delta"``, ``"nd-lift-ht"``, or ``"nd-zfp"``. nd-delta emits no
+        ``numcodecs.delta`` for a float ``dtype``: float deltas would not read
+        back bit for bit. It then decorrelates along no axis, so the
+        decorrelation options below are checked but do not change its order.
     decorrelate:
         Explicit dimension indices to decorrelate; overrides the defaults
         (``z``, and ``t`` when its chunk size is not 1).
@@ -322,7 +325,8 @@ def codec_series(
     if dtype not in _DTYPES:
         raise ValueError(f"unsupported dtype {dtype!r}")
     np_dtype, itemsize = _DTYPES[dtype]
-    if family == "nd-lift-ht" and "f" in np_dtype and reversible:
+    is_float = "f" in np_dtype
+    if family == "nd-lift-ht" and is_float and reversible:
         raise ValueError(f"nd-lift-ht reversible coding needs an integer dtype, got {dtype!r}")
 
     # decorrelation set
@@ -336,11 +340,20 @@ def codec_series(
                 decorr.append(d)
         decorr = [d for d in decorr if d not in (remove_decorrelate or [])]
     for d in decorr:
-        if d >= ndim:
+        if not 0 <= d < ndim:
             raise ValueError(f"invalid decorrelation dimension {d}")
         if d in (x, y):
             raise ValueError("the primary spatial axes (x, y) are decorrelated by the 2D codec itself")
     decorr = sorted(set(decorr))
+    # nd-delta differences integers only: a float difference can round, and
+    # the running sum that undoes it can carry the error on into later
+    # values. With no delta, a float series transforms no axis, so its
+    # decorrelation set is empty whatever the overrides (checked above): `t`
+    # stays leading, as an axis that is not transformed does, and the order
+    # is the plain `(z)yx` one.
+    delta = family == "nd-delta" and not is_float
+    if family == "nd-delta" and not delta:
+        decorr = []
 
     # target order: [ leading..., extra decorrelated..., t?, z?, y, x ]
     t_grouped = t is not None and chunk_shape[t] > 1 and t in decorr
@@ -354,7 +367,9 @@ def codec_series(
     order = [d for d in range(ndim) if d not in trailing and d not in extra]
     order += extra + trailing
 
-    if family == "nd-delta":
+    # nd-delta: numcodecs.delta differences the flattened chunk, so the delta
+    # axis must be the fastest-moving one.
+    if delta:
         a = next((d for d in (z, t) if d is not None and d in decorr), None)
         if a is not None:
             order = [d for d in order if d != a] + [a]
@@ -367,7 +382,8 @@ def codec_series(
         return order.index(d)
 
     if family == "nd-delta":
-        codecs.append({"name": "numcodecs.delta", "configuration": {"dtype": np_dtype}})
+        if delta:
+            codecs.append({"name": "numcodecs.delta", "configuration": {"dtype": np_dtype}})
         codecs.append({"name": "bytes", "configuration": {"endian": "little"}})
         codecs.append(
             {

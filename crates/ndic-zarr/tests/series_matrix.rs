@@ -19,16 +19,20 @@ fn fixture() -> Value {
     serde_json::from_str(&text).expect("fixture matrix must be valid JSON")
 }
 
-fn usize_list(v: &Value) -> Vec<usize> {
+/// `None` when an index is negative: the Rust API takes `usize` indices, so
+/// it rejects by type what the Python and TypeScript builders reject at run
+/// time.
+fn usize_list(v: &Value) -> Option<Vec<usize>> {
     v.as_array()
         .expect("index list")
         .iter()
-        .map(|d| usize::try_from(d.as_u64().expect("index")).expect("index fits usize"))
+        .map(|d| usize::try_from(d.as_i64().expect("index")).ok())
         .collect()
 }
 
-/// Build a [`SeriesSpec`] from one fixture case object.
-fn spec_from_case(case: &Value) -> SeriesSpec {
+/// Build a [`SeriesSpec`] from one fixture case object, or `None` when the
+/// Rust API cannot express it (see [`usize_list`]).
+fn spec_from_case(case: &Value) -> Option<SeriesSpec> {
     let axes: Vec<Axis> = case["axes"]
         .as_array()
         .expect("axes")
@@ -55,15 +59,16 @@ fn spec_from_case(case: &Value) -> SeriesSpec {
         family,
     );
     let Some(options) = case.get("options").and_then(Value::as_object) else {
-        return spec;
+        return Some(spec);
     };
+    let list = |key: &str| options.get(key).map_or(Some(Vec::new()), usize_list);
     if let Some(exact) = options.get("decorrelate") {
-        spec.decorrelate = Decorrelate::Exact(usize_list(exact));
+        spec.decorrelate = Decorrelate::Exact(usize_list(exact)?);
     } else if options.contains_key("add_decorrelate") || options.contains_key("remove_decorrelate")
     {
         spec.decorrelate = Decorrelate::Adjust {
-            add: options.get("add_decorrelate").map_or_default(usize_list),
-            remove: options.get("remove_decorrelate").map_or_default(usize_list),
+            add: list("add_decorrelate")?,
+            remove: list("remove_decorrelate")?,
         };
     }
     if let Some(lift) = options.get("lift") {
@@ -91,7 +96,7 @@ fn spec_from_case(case: &Value) -> SeriesSpec {
     if let Some(rate) = options.get("zfp_rate") {
         spec.zfp_rate = Some(rate.as_f64().expect("zfp_rate"));
     }
-    spec
+    Some(spec)
 }
 
 #[test]
@@ -101,9 +106,13 @@ fn matrix_matches_committed_expectations() {
     assert!(cases.len() > 100, "fixture matrix looks truncated");
     for case in cases {
         let name = case["name"].as_str().expect("name");
-        let spec = spec_from_case(case);
+        let is_error = case.get("error").and_then(Value::as_bool) == Some(true);
+        let Some(spec) = spec_from_case(case) else {
+            assert!(is_error, "{name}: a negative index must be an error case");
+            continue;
+        };
         let result = codec_series(&spec);
-        if case.get("error").and_then(Value::as_bool) == Some(true) {
+        if is_error {
             assert!(result.is_err(), "{name}: expected an error, got {result:?}");
             continue;
         }

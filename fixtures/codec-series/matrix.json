@@ -131,24 +131,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              1,
-              0,
-              3,
-              4,
-              2
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -606,24 +588,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              0,
-              1,
-              3,
-              4,
-              2
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -996,24 +960,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              1,
-              0,
-              3,
-              4,
-              2
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -1329,12 +1275,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -1649,23 +1589,6 @@
       "dtype": "float32",
       "family": "nd-delta",
       "expected": [
-        {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              0,
-              2,
-              3,
-              1
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
         {
           "name": "bytes",
           "configuration": {
@@ -2019,23 +1942,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              0,
-              2,
-              3,
-              1
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -2346,22 +2252,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              1,
-              2,
-              0
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -2641,12 +2531,6 @@
       "dtype": "float32",
       "family": "nd-delta",
       "expected": [
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
         {
           "name": "bytes",
           "configuration": {
@@ -2931,22 +2815,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              1,
-              2,
-              0
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -3221,12 +3089,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -3475,16 +3337,10 @@
           "name": "transpose",
           "configuration": {
             "order": [
+              2,
               1,
-              0,
-              2
+              0
             ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
           }
         },
         {
@@ -3841,16 +3697,10 @@
           "name": "transpose",
           "configuration": {
             "order": [
+              2,
               1,
-              0,
-              2
+              0
             ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
           }
         },
         {
@@ -4204,22 +4054,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              1,
-              2,
-              0
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -4499,12 +4333,6 @@
       "dtype": "float32",
       "family": "nd-delta",
       "expected": [
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
         {
           "name": "bytes",
           "configuration": {
@@ -4804,24 +4632,6 @@
       "dtype": "float32",
       "family": "nd-delta",
       "expected": [
-        {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              0,
-              1,
-              3,
-              4,
-              2
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
         {
           "name": "bytes",
           "configuration": {
@@ -5220,24 +5030,6 @@
       "family": "nd-delta",
       "expected": [
         {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              0,
-              1,
-              3,
-              4,
-              2
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
-        {
           "name": "bytes",
           "configuration": {
             "endian": "little"
@@ -5532,23 +5324,6 @@
       "dtype": "float32",
       "family": "nd-delta",
       "expected": [
-        {
-          "name": "transpose",
-          "configuration": {
-            "order": [
-              0,
-              2,
-              3,
-              1
-            ]
-          }
-        },
-        {
-          "name": "numcodecs.delta",
-          "configuration": {
-            "dtype": "<f4"
-          }
-        },
         {
           "name": "bytes",
           "configuration": {
@@ -6159,6 +5934,88 @@
       ]
     },
     {
+      "name": "tczyx/8x1x32x256x256/float64/nd-delta/delta-float64-lz4",
+      "axes": [
+        "t",
+        "c",
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        8,
+        1,
+        32,
+        256,
+        256
+      ],
+      "dtype": "float64",
+      "family": "nd-delta",
+      "options": {
+        "delta_backend": "lz4"
+      },
+      "expected": [
+        {
+          "name": "bytes",
+          "configuration": {
+            "endian": "little"
+          }
+        },
+        {
+          "name": "blosc",
+          "configuration": {
+            "cname": "lz4",
+            "clevel": 5,
+            "shuffle": "bitshuffle",
+            "typesize": 8,
+            "blocksize": 0
+          }
+        }
+      ]
+    },
+    {
+      "name": "tczyx/8x4x32x256x256/float32/nd-delta/delta-float-add-c",
+      "axes": [
+        "t",
+        "c",
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        8,
+        4,
+        32,
+        256,
+        256
+      ],
+      "dtype": "float32",
+      "family": "nd-delta",
+      "options": {
+        "add_decorrelate": [
+          1
+        ]
+      },
+      "expected": [
+        {
+          "name": "bytes",
+          "configuration": {
+            "endian": "little"
+          }
+        },
+        {
+          "name": "blosc",
+          "configuration": {
+            "cname": "zstd",
+            "clevel": 5,
+            "shuffle": "bitshuffle",
+            "typesize": 4,
+            "blocksize": 0
+          }
+        }
+      ]
+    },
+    {
       "name": "zyx/32x256x256/float32/nd-zfp/zfp-rate8",
       "axes": [
         "z",
@@ -6303,6 +6160,48 @@
       "options": {
         "decorrelate": [
           2
+        ]
+      }
+    },
+    {
+      "name": "zyx/32x256x256/float32/nd-delta/delta-float-decorr-x-rejected",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "float32",
+      "family": "nd-delta",
+      "error": true,
+      "options": {
+        "decorrelate": [
+          2
+        ]
+      }
+    },
+    {
+      "name": "zyx/32x256x256/float32/nd-delta/delta-float-decorr-negative-rejected",
+      "axes": [
+        "z",
+        "y",
+        "x"
+      ],
+      "chunk_shape": [
+        32,
+        256,
+        256
+      ],
+      "dtype": "float32",
+      "family": "nd-delta",
+      "error": true,
+      "options": {
+        "decorrelate": [
+          -1
         ]
       }
     },

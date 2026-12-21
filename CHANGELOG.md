@@ -1,3 +1,40 @@
+## Unreleased
+
+### 💥 Breaking Changes
+
+- **zarr**: an nd-delta series for `float32` or `float64` has no `numcodecs.delta`
+
+  `codec_series` built `transpose → numcodecs.delta → bytes → blosc` for a float
+  data type, with the delta axis moved to the fastest position. It now builds
+  `transpose → bytes → blosc`, from the Rust, Python and TypeScript builders and
+  `ndic series` alike. With no delta the series decorrelates no axis, so `t`
+  stays leading and the `transpose` only brings `(z)yx` last (a `tczyx` array
+  has none); the `decorrelate` options are checked but change nothing. Integer
+  data types are unchanged. A float delta can round once neighbouring values
+  are more than a factor of two apart, and the running sum that decodes it can
+  carry the error on into later values, so the old series did not
+  read back the values written (issue #48). An array already written keeps its
+  own metadata and still opens, `numcodecs.delta` included, and gives the
+  values it always gave, rounding included; only writing the source data again
+  stores it exactly. Migration: code that expects `numcodecs.delta` in a float
+  series, the delta axis last in its transpose, or `t` and other decorrelated
+  axes grouped next to `z`, no longer finds any of them. For float data that
+  should be decorrelated across `z`/`t`, use nd-zfp.
+
+### 🐛 Bug Fixes
+
+- **zarr**: leave the delta out of nd-delta for floats, which it did not store exactly
+- **zarr**: the Rust `numcodecs.delta` reads a `-0.0` at the start of a float chunk back
+  as `-0.0`, as numcodecs does, instead of `+0.0`, and a signalling NaN there as it is
+  instead of quieted
+- **ts**: the zarrita `transpose` adapter writes a signalling NaN as it is, a `bool`
+  chunk's values, and fixed-width string chunks (`|S`, `<U`) at all; it copied each
+  element by index through a JavaScript number, which quieted the NaN and, since
+  zarrita's `BoolArray` has no indexed elements, wrote a `bool` chunk as all `false`,
+  and it allocated a string chunk without its characters per element, which threw.
+  The zarrita `numcodecs.delta` adapter, which copied a chunk's first element the same
+  way, keeps a signalling NaN there in a `float32` chunk, both ways, as numcodecs does
+
 ## v0.4.0 (2026-12-17)
 
 ### 💥 Breaking Changes
