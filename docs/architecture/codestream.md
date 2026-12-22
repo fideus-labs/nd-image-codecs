@@ -103,6 +103,14 @@ source:
 3. Decode only requested (resolution, component, precinct) subsets — partial
    decode is the *primary* path, full decode the special case.
 
+The 5/3 path never dequantizes, so it reads only the exponents that range each
+subband from `QCD`. It accepts them listed per subband (style 0, what the writer
+emits) or as one exponent for the LL band (style 1, scalar derived), from which
+T.800 eq. E-5 derives the rest: `eps_b = eps_0 - N_L + n_b`, which falls by one
+per finer level and does not depend on `N_L` once counted from the coarse end.
+It ignores a style-1 mantissa and refuses style 2 (scalar expounded) as the 9/7
+path's signaling.
+
 Malformed input never panics: every parse error surfaces as
 `Error::Codestream { offset, message }`, and fuzzing (OSS-Fuzz style, mirroring
 [OpenJPH's harness](https://github.com/aous72/OpenJPH/tree/master/fuzzing)) runs

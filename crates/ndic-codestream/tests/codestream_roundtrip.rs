@@ -517,6 +517,118 @@ fn precincts_plt_cannot_index_are_refused_before_coding() {
     }
 }
 
+/// `stream` with its main-header `QCD` segment replaced by one whose `Sqcd` byte is `sqcd`
+/// and whose `SPqcd` bytes are `step_sizes`.
+fn with_qcd(stream: &[u8], sqcd: u8, step_sizes: &[u8]) -> Vec<u8> {
+    let mut pos = 2; // past SOC
+    loop {
+        let marker = u16::from_be_bytes([stream[pos], stream[pos + 1]]);
+        assert_ne!(marker, 0xFF90, "no QCD before the first SOT");
+        let end = pos + 2 + usize::from(u16::from_be_bytes([stream[pos + 2], stream[pos + 3]]));
+        if marker == 0xFF5C {
+            let lqcd = u16::try_from(3 + step_sizes.len()).unwrap();
+            let mut out = stream[..pos].to_vec();
+            out.extend_from_slice(&[0xFF, 0x5C]);
+            out.extend_from_slice(&lqcd.to_be_bytes());
+            out.push(sqcd);
+            out.extend_from_slice(step_sizes);
+            out.extend_from_slice(&stream[end..]);
+            return out;
+        }
+        pos = end;
+    }
+}
+
+/// One level of 5/3 ranges every subband alike (`B + 2` bits), so the writer's per-subband
+/// `QCD` has a scalar-derived (style 1) equivalent: T.800 eq. E-5 gives `eps_0` to the LL band
+/// and to the subbands of level `N_L` alike. Swapped in, it must decode to the same samples at
+/// every resolution, and index the same packets.
+#[test]
+fn a_scalar_derived_qcd_decodes_like_its_per_subband_equivalent() {
+    for dtype in [SampleType::U8, SampleType::I16, SampleType::U16] {
+        let samples = synthetic(48, 40, 11, dtype);
+        let plane = CoeffPlane::new(&samples, 48, 40).unwrap();
+        let stream = encode_image(&[plane], dtype, &params(1)).expect("encode");
+        let original = Codestream::parse(&stream).expect("parse");
+        let quant = &original.quant;
+        assert_eq!((quant.style, quant.values.len()), (0, 4));
+        let eps = quant.values[0];
+        assert!(quant.values.iter().all(|&e| e == eps), "{:?}", quant.values);
+
+        let derived = with_qcd(
+            &stream,
+            (quant.guard_bits << 5) | 1,
+            &(eps << 11).to_be_bytes(),
+        );
+        // Four one-byte exponents become one two-byte word.
+        let shift = stream.len() - derived.len();
+        assert_eq!(shift, 2);
+        let cs = Codestream::parse(&derived).expect("parse the derived stream");
+        assert_eq!((cs.quant.style, cs.quant.values.len()), (1, 1));
+        assert_eq!(cs.decode().expect("decode").comps[0], samples, "{dtype:?}");
+        assert_eq!(
+            cs.decode_to_resolution(0).unwrap().comps,
+            original.decode_to_resolution(0).unwrap().comps
+        );
+        let moved: Vec<_> = original
+            .packet_index()
+            .unwrap()
+            .into_iter()
+            .map(|p| ndic_codestream::PacketSpan {
+                offset: p.offset - shift,
+                ..p
+            })
+            .collect();
+        assert_eq!(cs.packet_index().unwrap(), moved);
+    }
+}
+
+/// A derived exponent falls by one per finer level, so it must reach the finest of `COD`'s
+/// levels without going below zero: `eps_0 + 1 >= N_L`. Two levels need `eps_0 >= 1`.
+#[test]
+fn a_scalar_derived_qcd_too_small_for_the_levels_is_refused() {
+    let samples = synthetic(32, 32, 5, SampleType::U8);
+    let plane = CoeffPlane::new(&samples, 32, 32).unwrap();
+    let stream = encode_image(&[plane], SampleType::U8, &params(2)).expect("encode");
+    let refused = with_qcd(&stream, 0x21, &[0x00, 0x00]);
+    match Codestream::parse(&refused) {
+        Err(Error::Codestream { message, .. }) => {
+            assert!(
+                message.contains("too small for the decomposition levels"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    // eps_0 = 1 reaches the finest level at eps_b = 0: well formed, if it ranges too few bits.
+    let lowest = with_qcd(&stream, 0x21, &[1 << 3, 0x00]);
+    let cs = Codestream::parse(&lowest).expect("eps_0 = 1 parses under two levels");
+    let _ = cs.decode();
+}
+
+/// The 5/3 path reads exponents only; scalar-expounded step sizes stay out of its scope, under
+/// their own message rather than the 9/7 one.
+#[test]
+fn a_scalar_expounded_qcd_of_a_5_3_stream_is_unsupported() {
+    let samples = synthetic(32, 32, 5, SampleType::U8);
+    let plane = CoeffPlane::new(&samples, 32, 32).unwrap();
+    let stream = encode_image(&[plane], SampleType::U8, &params(1)).expect("encode");
+    let quant = Codestream::parse(&stream).unwrap().quant;
+    let spqcd: Vec<u8> = quant
+        .values
+        .iter()
+        .flat_map(|&e| (e << 11).to_be_bytes())
+        .collect();
+    let expounded = with_qcd(&stream, (quant.guard_bits << 5) | 2, &spqcd);
+    let cs = Codestream::parse(&expounded).expect("parse");
+    match cs.decode() {
+        Err(Error::Unsupported { message }) => {
+            assert!(message.contains("QCD style 2"), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
 #[test]
 fn truncated_streams_error_not_panic() {
     let samples = synthetic(32, 32, 5, SampleType::U8);
