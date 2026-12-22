@@ -10,8 +10,10 @@ members = [
     "crates/ndic-cli",
     "bindings/python/nd-image-codecs",
     "bench/rs/ndic-bench-core",
+    "bench/rs/ndic-ratio-lab",
     "bench/rs/ndic-bench-cli",
 ]
+exclude = ["bench/rs/ndic-ratio-lab/vendor/pco"]
 
 [workspace.package]
 version = "0.4.0"

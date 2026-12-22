@@ -1,0 +1,42 @@
+[package]
+name = "ndic-ratio-lab"
+description = "Experimental lossless compression-ratio lab for float volumes: order maps, cross-axis and in-plane predictors, sign folds, bit-plane layouts, Hilbert reorder and entropy backends, measured against the nd-image-codecs series."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+publish = false
+
+[[bin]]
+name = "ratio-lab"
+path = "src/main.rs"
+
+[dependencies]
+ndic-core.workspace = true
+ndic-lift.workspace = true
+ndic-zfp.workspace = true
+ndic-zarr = { workspace = true, features = ["zarrs"] }
+zarrs = { workspace = true, features = ["filesystem", "blosc", "transpose", "zstd"] }
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+rayon = "1"
+bytemuck.workspace = true
+zstd = "0.13"
+lz4_flex = "0.11"
+pco = "1.1.0"
+pco-reuse = { package = "pco", path = "vendor/pco" }
+mimalloc = { version = "0.1", default-features = false, optional = true }
+
+[features]
+mimalloc = ["dep:mimalloc"]
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true
