@@ -37,8 +37,10 @@ pub struct Quant {
     pub guard_bits: u8,
     /// Quantization style: 0 reversible, 1 scalar derived, 2 scalar expounded.
     pub style: u8,
-    /// Reversible: per-subband exponents `eps_b` (`SPqcd >> 3`).
-    /// Irreversible: raw 16-bit `(exp << 11) | mantissa` words.
+    /// Style 0: per-subband exponents `eps_b` (`SPqcd >> 3`).
+    /// Style 1: the one raw 16-bit `(exp << 11) | mantissa` word of the LL
+    /// band, from which every other subband's is derived.
+    /// Style 2: one such word per subband.
     pub values: Vec<u16>,
 }
 
@@ -94,16 +96,39 @@ impl Quant {
             (usize::from(res) - 1) * 3 + usize::from(band)
         };
         let idx = idx.min(self.values.len().saturating_sub(1));
-        let num_bits = if self.style == 0 {
-            let eps = self.values[idx];
-            if eps == 0 { 0 } else { u32::from(eps) - 1 }
-        } else {
-            u32::from(self.values[idx] >> 11).saturating_sub(1)
+        let num_bits = match self.style {
+            0 => u32::from(self.values[idx]).saturating_sub(1),
+            // Scalar derived (T.800 eq. E-5): eps_b = eps_0 - N_L + n_b. Resolution
+            // r >= 1 holds the subbands of level n_b = N_L + 1 - r, so
+            // eps_b = eps_0 + 1 - r whatever N_L is; the LL band has eps_0.
+            1 => {
+                let eps =
+                    (u32::from(self.values[0] >> 11) + 1).saturating_sub(u32::from(res.max(1)));
+                eps.saturating_sub(1)
+            }
+            _ => u32::from(self.values[idx] >> 11).saturating_sub(1),
         };
         #[allow(clippy::cast_possible_truncation)]
         {
             (num_bits + u32::from(self.guard_bits)) as u8
         }
+    }
+
+    /// Refuses a scalar-derived `QCD` whose exponent `eps_b = eps_0 + 1 - r`
+    /// falls below zero before the finest of `decomps` levels; the other
+    /// styles give every exponent outright.
+    ///
+    /// # Errors
+    /// [`Error::Codestream`] at `offset` when `eps_0 + 1 < decomps`.
+    pub(crate) fn check_levels(&self, decomps: u8, offset: usize) -> Result<()> {
+        if self.style == 1 && (self.values[0] >> 11) + 1 < u16::from(decomps) {
+            return Err(Error::Codestream {
+                offset,
+                message: "scalar-derived QCD exponent too small for the decomposition levels"
+                    .into(),
+            });
+        }
+        Ok(())
     }
 
     /// The `MAGB` bound signaled in `Ccap15` (max over subbands).
@@ -156,6 +181,15 @@ impl Quant {
         let guard_bits = sqcd >> 5;
         let values = match style {
             0 => rest.iter().map(|&b| u16::from(b >> 3)).collect(),
+            1 => {
+                let &[hi, lo] = rest else {
+                    return Err(Error::Codestream {
+                        offset,
+                        message: "scalar-derived QCD must carry exactly one step size".into(),
+                    });
+                };
+                alloc::vec![u16::from_be_bytes([hi, lo])]
+            }
             2 => {
                 if rest.len() % 2 != 0 {
                     return Err(Error::Codestream {
@@ -172,7 +206,7 @@ impl Quant {
             _ => {
                 return Err(Error::Codestream {
                     offset,
-                    message: "unsupported quantization style (derived)".into(),
+                    message: "reserved quantization style".into(),
                 });
             }
         };
@@ -255,5 +289,46 @@ mod tests {
     #[test]
     fn rejects_over_38_bits() {
         assert!(Quant::reversible(5, 36, false).is_err());
+    }
+
+    #[test]
+    fn scalar_derived_exponents_fall_one_per_finer_resolution() {
+        // G = 2, style 1; SPqcd: eps_0 = 10, mantissa 0x123 (ignored).
+        let payload = [0x41, (10 << 3) | 0x01, 0x23];
+        let q = Quant::parse(&payload, 0).unwrap();
+        assert_eq!((q.guard_bits, q.style), (2, 1));
+        assert_eq!(q.values, alloc::vec![(10 << 11) | 0x123]);
+        // K_max = G + eps_b - 1 with eps_b = eps_0 + 1 - r: resolutions 0
+        // and 1 (the LL band and the coarsest level) share eps_0.
+        assert_eq!(q.k_max(0, 0), 11);
+        for band in 1..=3 {
+            assert_eq!(q.k_max(1, band), 11);
+            assert_eq!(q.k_max(2, band), 10);
+            assert_eq!(q.k_max(5, band), 7);
+        }
+        assert_eq!(q.to_bytes(), payload);
+    }
+
+    #[test]
+    fn scalar_derived_qcd_carries_exactly_one_step_size() {
+        for payload in [&[0x41][..], &[0x41, 0x50], &[0x41, 0x50, 0x00, 0x48, 0x00]] {
+            let message = Quant::parse(payload, 7).unwrap_err().to_string();
+            assert!(message.contains("exactly one step size"), "{message}");
+        }
+        let message = Quant::parse(&[0x43, 0x50, 0x00], 7)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("reserved quantization style"), "{message}");
+    }
+
+    #[test]
+    fn scalar_derived_exponent_must_last_through_the_levels() {
+        // eps_0 = 4: the finest of 5 levels has eps_b = 0, of 6 it would be -1.
+        let q = Quant::parse(&[0x41, 4 << 3, 0x00], 0).unwrap();
+        assert!(q.check_levels(5, 0).is_ok());
+        assert!(q.check_levels(6, 0).is_err());
+        // The other styles list every exponent, so the check passes them.
+        let q = Quant::reversible(6, 8, false).unwrap();
+        assert!(q.check_levels(6, 0).is_ok());
     }
 }

@@ -226,7 +226,7 @@ impl<'a> Codestream<'a> {
             match marker {
                 markers::SIZ => siz = Some(Siz::parse(payload, pos)?),
                 markers::COD => cod = Some(Cod::parse(payload, pos)?),
-                markers::QCD => quant = Some(Quant::parse(payload, pos)?),
+                markers::QCD => quant = Some((Quant::parse(payload, pos)?, pos)),
                 markers::CAP => cap = Some(Cap::parse(payload, pos)?),
                 markers::COM => comment = Some(parse_com(payload)),
                 markers::TLM => {
@@ -248,7 +248,8 @@ impl<'a> Codestream<'a> {
 
         let siz = siz.ok_or_else(|| err(pos, "missing SIZ"))?;
         let cod = cod.ok_or_else(|| err(pos, "missing COD"))?;
-        let quant = quant.ok_or_else(|| err(pos, "missing QCD"))?;
+        let (quant, qcd_pos) = quant.ok_or_else(|| err(pos, "missing QCD"))?;
+        quant.check_levels(cod.decomps, qcd_pos)?;
         let first_tile_offset = pos;
 
         // ---- tile-parts ------------------------------------------------
@@ -414,9 +415,18 @@ impl<'a> Codestream<'a> {
                 message: "non-HT (legacy J2K-1) block coding".into(),
             });
         }
-        if self.cod.wavelet != 1 || self.quant.style != 0 {
+        if self.cod.wavelet != 1 {
             return Err(Error::Unsupported {
                 message: "irreversible (9/7) codestreams".into(),
+            });
+        }
+        // The 5/3 path never dequantizes: it reads only the exponents that
+        // range each subband, given one per subband (style 0) or derived from
+        // the LL band's (style 1, whose mantissa it ignores). Expounded step
+        // sizes (style 2) are the 9/7 path's signaling.
+        if self.quant.style > 1 {
+            return Err(Error::Unsupported {
+                message: "scalar-expounded quantization (QCD style 2) of a 5/3 codestream".into(),
             });
         }
         if self.cod.layers != 1 {
