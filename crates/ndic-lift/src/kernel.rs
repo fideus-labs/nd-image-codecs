@@ -218,25 +218,30 @@ fn lift53_forward_level<T: PlaneSample>(x: &mut [T], inner: usize, tmp: &mut [T]
     debug_assert!(n >= 2, "a 5/3 level needs at least two samples");
     let ns = n.div_ceil(2);
     let nd = n / 2;
-    let (ts, td) = tmp.split_at_mut(ns * inner);
+    let d = &mut tmp[..nd * inner];
     for i in 0..nd {
         row_predict(
-            row_mut(td, i, inner),
+            row_mut(d, i, inner),
             row(x, 2 * i + 1, inner),
             row(x, 2 * i, inner),
             row(x, right_even(2 * i + 2, n), inner),
         );
     }
-    for i in 0..ns {
-        // Symmetric extension on the detail grid: d[−1] = d[0], d[nd] = d[nd−1].
+    // Compact evens from the front. Only row zero overlaps its source,
+    // and its mirrored detail is d[0] on both sides.
+    for (v, &detail) in x[..inner].iter_mut().zip(&d[..inner]) {
+        *v += (detail + detail + T::TWO) >> 2;
+    }
+    for i in 1..ns {
+        let (out, even) = x.split_at_mut(2 * i * inner);
         row_update(
-            row_mut(ts, i, inner),
-            row(x, 2 * i, inner),
-            row(td, i.saturating_sub(1), inner),
-            row(td, i.min(nd - 1), inner),
+            row_mut(out, i, inner),
+            &even[..inner],
+            row(d, i - 1, inner),
+            row(d, i.min(nd - 1), inner),
         );
     }
-    x.copy_from_slice(&tmp[..n * inner]);
+    x[ns * inner..].copy_from_slice(d);
 }
 
 /// Inverse of one 5/3 level: undo update (evens), then undo predict (odds).
@@ -314,7 +319,7 @@ fn multi_level_forward<T: PlaneSample>(
     let n = x.len() / inner;
     for k in 0..band_count(n, levels) {
         let m = band_len(n, k) * inner;
-        level_fn(&mut x[..m], inner, &mut tmp[..m]);
+        level_fn(&mut x[..m], inner, tmp);
     }
 }
 
@@ -430,6 +435,22 @@ mod tests {
         // s0 = 0 + ⌊(4+4+2)/4⌋ = 2, s1 = 0 + ⌊(4+0+2)/4⌋ = 1.
         let coeffs = roundtrip(&[0, 4, 0, 0], 1, lift53_forward, lift53_inverse);
         assert_eq!(coeffs, vec![2, 1, 4, 0]);
+    }
+
+    #[test]
+    fn lift53_forward_needs_only_the_detail_band_across_levels() {
+        let inner = 7;
+        for n in 2..=33 {
+            let input: Vec<i32> = (0..n * inner)
+                .map(|i| i32::try_from(i * 17 % 101).unwrap() - 50)
+                .collect();
+            let mut tmp = vec![0; (n / 2) * inner];
+            let mut rows = input.clone();
+            lift53_forward(&mut rows, inner, &mut tmp, u8::MAX);
+            tmp.resize(rows.len(), i32::MAX);
+            lift53_inverse(&mut rows, inner, &mut tmp, u8::MAX);
+            assert_eq!(rows, input, "n={n}");
+        }
     }
 
     #[test]
