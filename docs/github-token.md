@@ -26,7 +26,7 @@ Each workflow requests these in `[run.integrations.github.permissions]`:
 | Repository permission | Access | Used by |
 | --- | --- | --- |
 | Contents | Read and write | Cloning, checkpoint pushes, `fidfab-pr-reply`, the history rewrite's force-push |
-| Pull requests | Read and write | `gh pr create`, `gh pr edit`, `gh pr view`, the pull request artifact with the review records (`gh api`, [workflows.md](workflows.md#the-review-records)), review-thread replies and resolving |
+| Pull requests | Read and write | `gh pr create`, `gh pr edit`, `gh pr view`, the pull request artifacts with the review records and the change summary (`gh api`, [workflows.md](workflows.md#the-review-records), [pr-summary.md](pr-summary.md#publication)), review-thread replies and resolving |
 | Issues | Read and write | `gh pr comment` (pull request comments are issue comments), the `steward-in-progress` label (`fidfab-pr-label`: a pull request's labels are its issue's, and a repository without the label gets it) |
 | Checks | Read | Check runs in `fidfab-pr-status` and `gh pr checks` |
 | Commit statuses | Read | Commit statuses in `fidfab-pr-status` and `gh pr checks` |
@@ -36,7 +36,10 @@ Each workflow requests these in `[run.integrations.github.permissions]`:
 Workflows (write) is left out: without it GitHub rejects a push that changes a file under
 `.github/workflows/`. Fabro's App never asks for it, and a `gh` login has no `workflow` scope
 unless you added it, so runs cannot edit CI configuration. Only a token with that scope, such
-as a classic token created with it, lets them.
+as a classic token created with it, lets them. A run that commits such a change all the same
+stops at a gate of the steward, once its pull request is open and as long as GitHub lacks the
+commit ([Workflow files GitHub refuses](workflows.md#workflow-files-github-refuses)). Before that
+there is no gate: a run whose pull request cannot be opened for such a file ends without one.
 
 ## GitHub App (recommended)
 
@@ -145,7 +148,7 @@ then:
    keeps working;
 3. asks for the path of the `.pem` file and for the client secret, and stores both in the
    vault, with a random webhook secret (`fabro doctor` wants one; fidfab takes no webhooks).
-   Delete the `.pem` file afterwards;
+   Delete the `.pem` file afterward;
 4. points `[server.integrations.github]` in `~/.fabro/settings.toml` at the App, restarts the
    server and, once it has restarted, drops the token strategy's `GITHUB_TOKEN` secret.
 

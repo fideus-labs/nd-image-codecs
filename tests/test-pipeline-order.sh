@@ -3,7 +3,10 @@
 #
 # Policy: a workflow that verifies a diff (small, medium, verify) runs coverage, the ponytail
 # review (simplify), the Codex review, the Claude review, the CodeRabbit review, the security
-# review, the personal-data audit, commit and PR, the PR steward and the history rewrite, in
+# review, the personal-data audit, commit and PR, the change summary, the PR steward, the
+# history rewrite and the change summary once more (pr-summary.fabro, the one component a
+# workflow imports twice: it describes the pull request as it is opened, and again as the
+# steward and the rewrite leave it), in
 # that order. The Codex, Claude and CodeRabbit reviews are one stage of the workflow graph,
 # the review loop (review-loop.fabro), which runs the three in that order; what the loop
 # adds to them (the record of the diff, the limit, the way back) is tests/test-review-loop.sh's.
@@ -17,7 +20,7 @@ cd "$here"
 
 # The stages, as the names of their components (components/<name>.fabro), and the reviews
 # the review loop runs.
-want="coverage simplify review-loop security-review personal-data-audit commit-and-pr pr-steward logical-commits"
+want="coverage simplify review-loop security-review personal-data-audit commit-and-pr pr-summary pr-steward logical-commits pr-summary"
 want_loop="codex-review claude-review coderabbit-review"
 
 # pipeline <first> <dot files...>: prints "<file>:<components>" for every file, the components
@@ -29,7 +32,8 @@ want_loop="codex-review claude-review coderabbit-review"
 # reviews without exactly one <first>, a stage with several edges out, a loop, an edge
 # from off the chain into a stage after the first (it skips the stages before; the review
 # loop's way back enters its first), a stage
-# imported a second time (the copy off the chain runs out of order), and an edge the scanner
+# imported a second time (the copy off the chain runs out of order; the change summary alone
+# may come twice, on the chain, and where it does is in the order checked), and an edge the scanner
 # cannot read (a quoted id, a {group}, a chain continued on the next line).
 # shortcut: statements are read line by line, like tests/test-effort-levels.sh; an import
 # attribute wrapped onto the line after its node id is not seen.
@@ -47,7 +51,7 @@ pipeline() {
       return s
     }
     function trim(s) { gsub(/^[[:space:]]+|[[:space:]]+$/, "", s); return s }
-    function finish(   id, n, reviews, at, out, m, next_ids, visited, first, src, j, imports, again) {
+    function finish(   id, n, reviews, at, out, m, next_ids, visited, first, src, j, imports, again, chained) {
       n = 0; reviews = 0; again = 0
       for (id in comp) {
         if (comp[id] == first_component) { at = id; n++ }
@@ -61,7 +65,8 @@ pipeline() {
         while (1) {
           out = out (out == "" ? "" : " ") comp[at]
           visited[at] = 1
-          if (imports[comp[at]] > 1) again = 1
+          if (imports[comp[at]] > 1 && comp[at] != "pr-summary") again = 1
+          chained[comp[at]]++
           m = split(trim(succ[at]), next_ids, " ")
           if (m > 1) { out = out " ?"; break }
           if (m == 0 || !(next_ids[1] in comp)) break
@@ -73,6 +78,8 @@ pipeline() {
           m = split(trim(succ[src]), next_ids, " ")
           for (j = 1; j <= m; j++) if (next_ids[j] in visited && next_ids[j] != first) entered = 1
         }
+        # The change summary twice is allowed on the chain alone: a copy off it runs out of order.
+        if (imports["pr-summary"] > chained["pr-summary"]) again = 1
         if (unread || entered || again) out = out " ?"
       }
       print file ":" out
@@ -155,6 +162,22 @@ fixture again '  early    [import="components/claude-review.fabro"]
   codex    [import="components/codex-review.fabro"]
   claude   [import="components/claude-review.fabro"]
   start -> early -> coverage -> codex -> claude -> done'
+# The change summary alone may come twice: where, the order says.
+fixture summaries '  coverage [import="components/coverage.fabro"]
+  ship     [import="components/commit-and-pr.fabro"]
+  first    [import="components/pr-summary.fabro"]
+  steward  [import="components/pr-steward.fabro"]
+  second   [import="components/pr-summary.fabro"]
+  start -> coverage -> ship -> first -> steward -> second -> done'
+# A third copy of the change summary, off the chain.
+fixture extra '  coverage [import="components/coverage.fabro"]
+  ship     [import="components/commit-and-pr.fabro"]
+  first    [import="components/pr-summary.fabro"]
+  steward  [import="components/pr-steward.fabro"]
+  second   [import="components/pr-summary.fabro"]
+  third    [import="components/pr-summary.fabro"]
+  start -> coverage -> ship -> first -> steward -> second -> done
+  start -> third -> done'
 fixture wrapped '  coverage [import="components/coverage.fabro"]
   codex    [import="components/codex-review.fabro"]
   claude   [import="components/claude-review.fabro"]
@@ -168,7 +191,7 @@ fixture withloop '  coverage [import="components/coverage.fabro"]
   security [import="components/security-review.fabro"]
   start -> coverage -> reviews -> security -> done'
 got="$(cd "$fix" && pipeline coverage ok.fabro old.fabro none.fabro nocoverage.fabro simplifyonly.fabro twice.fabro \
-  fork.fabro loop.fabro quoted.fabro grouped.fabro entry.fabro again.fabro wrapped.fabro looponly.fabro withloop.fabro)"
+  fork.fabro loop.fabro quoted.fabro grouped.fabro entry.fabro again.fabro summaries.fabro extra.fabro wrapped.fabro looponly.fabro withloop.fabro)"
 expected="ok.fabro:coverage codex-review claude-review
 old.fabro:coverage coderabbit-review codex-review claude-review
 none.fabro:
@@ -181,6 +204,8 @@ quoted.fabro:coverage codex-review ?
 grouped.fabro:coverage ?
 entry.fabro:coverage codex-review claude-review ?
 again.fabro:coverage codex-review claude-review ?
+summaries.fabro:coverage commit-and-pr pr-summary pr-steward pr-summary
+extra.fabro:coverage commit-and-pr pr-summary pr-steward pr-summary ?
 wrapped.fabro:coverage ?
 looponly.fabro:?
 withloop.fabro:coverage review-loop security-review"
@@ -260,7 +285,7 @@ grep -qF -- '.fidfab/reviews-<n>/' components/prompts/partials/earlier-passes.md
 # reviewed. So the two texts that show the steward a thread name the records of all of them,
 # by the pattern of their names, the folders of the loop's earlier passes and the two records
 # of a decision the pattern does not take, each by the name its prompt writes: the
-# personal-data decision, and the coverage check's record, which has the behaviour it left
+# personal-data decision, and the coverage check's record, which has the behavior it left
 # untested on purpose and why ("add a test for X" is a common thread). The two texts are the
 # partial of the gated steward's draft and revise prompts, and the branch of pr-steward.md
 # without the gate (the other is shown no thread).
@@ -336,7 +361,7 @@ done
 # its graph, the helpers that read the pull request or write for it and their jq name none,
 # but in that paragraph of the two texts that name the records.
 # steward_names: prints each name in its input that the steward would read as such a record,
-# in any case. A name is read whole, without the full stop of a sentence it ends: one that
+# in any case. A name is read whole, without the period of a sentence it ends: one that
 # ends in response.md; personal-data-decision.md or coverage.md itself, not a name that ends
 # in it (pr-coverage.md); and a folder reviews-<n>: reviews- followed by a number, or by
 # anything but a letter or a digit, the end of the name included (<n>, a glob such as * or
@@ -405,14 +430,21 @@ prompts/partials/nested.md
 # names. Every agent of the steward reads the thread listing (.fidfab/reviews/pr-status.md), so
 # each of them includes partials/steward-replies.md. Only pr-steward.md carries the paragraph
 # itself, in its branch without the gate, which is held to the partial's words above; another
-# prompt could keep the paragraph's first words and lose the rest. A prompt the graph names
-# that is not there fails below as not found.
+# prompt could keep the paragraph's first words and lose the rest. And only pr-steward-takeoff.md
+# needs none of it: that stage answers no thread, which its prompt says, and the listing it reads
+# shows none (tests/test-pr-steward.sh). A prompt the graph names that is not there fails below as
+# not found.
 steward_prompts=()
 while IFS= read -r p; do steward_prompts+=("components/prompts/$p"); done \
   < <(grep -oE 'prompt="@prompts/[^"]+"' components/pr-steward.fabro | sed -E 's|^prompt="@prompts/(.*)"$|\1|')
 ((${#steward_prompts[@]})) || fail "components/pr-steward.fabro: names no prompt; the steward's prompts are read from it"
 for f in "${steward_prompts[@]}"; do
   [[ -f "$f" && "$f" != components/prompts/pr-steward.md ]] || continue
+  if [[ "$f" == components/prompts/pr-steward-takeoff.md ]]; then
+    [[ "$(tr -s ' \n' '  ' < "$f")" == *"do not read, reply to or resolve a thread"* ]] \
+      || fail "$f: does not say \"do not read, reply to or resolve a thread\", so it has to include partials/steward-replies.md like the steward's other prompts"
+    continue
+  fi
   with_includes "$f" | grep -xF -- components/prompts/partials/steward-replies.md >/dev/null \
     || fail "$f: a prompt of the steward's graph that does not include partials/steward-replies.md, where the records of the run's reviews are (only pr-steward.md says that paragraph itself)"
 done
@@ -448,6 +480,20 @@ for brings_in in 'git rebase' 'git merge' 'git pull'; do
   [[ "$ci" != *"$brings_in"* ]] \
     || fail "components/prompts/pr-steward.md: the CI step names \`$brings_in\`; it brings the base branch in as the merge-conflict step does, after its check"
 done
+# The stage that takes a refused workflow file off the branch puts the run's commits on top of what
+# GitHub's branch has by then, which a person may have pushed to: the same overwriting, so the same
+# two checks, of the pull request's branch, before anything there moves the checkout.
+takeoff="$(tr -s ' \n' '  ' < components/prompts/pr-steward-takeoff.md)"
+branch_fetch='git fetch --prune origin "+refs/heads/$branch:refs/remotes/origin/$branch"'
+branch_check='git ls-tree -r --name-only "origin/$branch" -- .fidfab'
+branch_replay='git log --full-history -m --format= --name-only --ignore-submodules=none "origin/$branch..HEAD" -- .fidfab'
+# (tests/test-pr-steward.sh runs the commands, the check for a rebase after these two included.)
+[[ "$takeoff" == *"$branch_fetch"*"$branch_check"*"$branch_replay"*"lists a file, or any of these commands fails, stop here"*"gh pr comment"*"Rewrite only commits GitHub does not have"*"without fetching again"* ]] \
+  || fail "components/prompts/pr-steward-takeoff.md: does not check the pull request's branch for .fidfab/ and the commits it would put on top before it rewrites them (\`$branch_fetch\`, \`$branch_check\` and \`$branch_replay\`, then \"stop here\" when one lists a file or fails and \`gh pr comment\` to tell a person, then the rewrite \"without fetching again\")"
+for moves in 'git rebase' 'git merge' 'git pull' 'git reset' 'git checkout' 'git switch' 'git cherry-pick'; do
+  [[ "${takeoff%%"$branch_replay"*}" != *"$moves"* ]] \
+    || fail "components/prompts/pr-steward-takeoff.md: names \`$moves\` before it checks for .fidfab/"
+done
 # Only the two texts that name the records have the paragraph that does; elsewhere one that
 # begins the same way names nothing the steward may write. A file the list names, or a prompt
 # includes, that is not there (moved, renamed, a glob that matches nothing) fails, so it does
@@ -469,7 +515,7 @@ done < <(with_includes components/pr-steward.fabro "${steward_prompts[@]}" \
 # texts name by themselves, are such records): AGENTS.md states the rule for people.
 # off_pattern <files or directories...>: prints each such record the files name that the
 # pattern does not take. A name is read whole, dots inside it included (a .bak after .md is
-# part of it), and without the full stop of a sentence it ends.
+# part of it), and without the period of a sentence it ends.
 off_pattern() {
   { grep -rhoiE '\.fidfab/reviews/[A-Za-z0-9_.-]*response[A-Za-z0-9_.-]*' "$@" || true; } \
     | sed 's/\.*$//' | LC_ALL=C sort -u | { grep -v -- '-response\.md$' || true; }
@@ -500,7 +546,7 @@ done < <(off_pattern components)
 # records.
 # A comment is the way out where GitHub refuses the artifact (a preview, and on github.com
 # alone), so the prompt names it once, after the request, in the sentence of that refusal:
-# read from the last full stop before the command, it begins with the condition the prompt
+# read from the last period before the command, it begins with the condition the prompt
 # words, up to its parenthesis, which the main clause follows. A text check reads words, not
 # meaning: a condition added inside the parenthesis is not seen. The description is written
 # after both, and says where the records are. The request is pinned whole: its closing
