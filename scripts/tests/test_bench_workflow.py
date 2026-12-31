@@ -13,7 +13,7 @@ the real file and run here with `bash -e`, as the runner runs it, against a stub
 
 Run with:
 
-    uvx --with pytest --with pyyaml --from pytest pytest scripts/tests -q
+    uvx --with pytest --with pyyaml --with matplotlib --from pytest pytest scripts/tests -q
 """
 
 from __future__ import annotations

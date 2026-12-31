@@ -34,6 +34,27 @@
   deleted, and whether its page is seen by anyone but those who see the pull request, was
   not checked. Read the records before the pull request stage when a review may quote
   personal data: what they publish may not be removable.
+- No live run has published the change summary yet either ([pr-summary.md](pr-summary.md)).
+  It is the same request with the type `embedded_html` and a `commit_oid`, which was read in
+  GitHub's OpenAPI description and never sent: how the Artifacts tab shows the HTML page, the
+  size it takes, which version it lists while Fabro's checkpoints move the head between
+  two publications, and whether GitHub takes a `commit_oid` other than the head's were not
+  seen (the head is sent its version first, so such a refusal costs the commit below alone). The helper is tested against a stub of `gh`
+  (`tests/test-pr-summary.sh`), and its drawing by its geometry, not by eye. Where GitHub
+  refuses the page, a smaller one, then the Markdown report, then the description's section
+  alone carry the summary, and the report stays in `.fidfab/summary/`. A summary is a
+  model's explanation held to collected facts: the check proves that the facts it cites
+  exist and that a status is what its evidence says, not that the prose is right
+  ([what it is held to](pr-summary.md#the-explanation-and-what-it-is-held-to)).
+- The change summary's evidence producers are commands of the repository, run only with
+  `-I summary_evidence=true`, without the run's tokens in their environment but as the
+  sandbox's user, with its network and file system: no jail. Such a command can read the
+  run's tokens where that user can (its parents' environment in `/proc`, Fabro's git
+  credential store), so approve it only for branches you would let run tests. A producer that
+  declares `lfs = true` has every Git LFS file of the commit fetched for its checkouts, not
+  only those it reads.
+  `.fidfab/summary/`, their images included, is saved to `origin` in git notes with the rest
+  of `.fidfab/`.
 - Fabro ends a run at a node's third failure with the same message, counted over the whole run,
   however many retries worked between (probe runs on 2026-12-02, Fabro 0.423). The nodes that
   call CodeRabbit route instead of failing, so its gate can be retried in every pass; the
@@ -66,7 +87,7 @@
 - The `steward-in-progress` label has not been set or removed on GitHub yet: `fidfab-pr-label`
   is tested against a stubbed `gh`, and probe runs of the steward and the history rewrite
   (Fabro 0.423, the `local` environment, the same stub) set it, removed it and went on when
-  either stage failed. It stays on the pull request of a run that fails or is cancelled
+  either stage failed. It stays on the pull request of a run that fails or is canceled
   between the steward's start and the end of the history rewrite, also when a `fabro fork`
   of that run, a new run on a branch of its own, gets to the end, and when the stage that
   removes it fails ([The steward-in-progress label](workflows.md#the-steward-in-progress-label)).
@@ -85,6 +106,26 @@
   protection does not scan, from the end of the stage that drafted them, approved or not, until
   the notes are deleted
   ([Review comments are untrusted](workflows.md#review-comments-are-untrusted)).
+- The gate for a workflow file GitHub refuses has not run against GitHub, and in Fabro only
+  auto-approved, with stand-ins for the helpers (0.451, 2026-12-28): the check is tested against a
+  local repository whose receive hook refuses such a push, and what the agent does when you have it
+  take the change off the branch is a prompt no run has followed yet. Nor has it been tried whether
+  GitHub takes the history rewrite of a branch with such a change, once a person has pushed that,
+  from the run's token. The check is the steward's: a run whose pull request could not be opened for
+  such a file ends without one, as for any other reason
+  ([Workflow files GitHub refuses](workflows.md#workflow-files-github-refuses)).
+- The text of a workflow change GitHub refuses is on origin all the same, in the run's git notes: the
+  gate's listing quotes it, up to 20000 characters. Anyone who can read the repository can read it
+  there, whatever is chosen at the gate, until the notes are deleted
+  ([Workflow files GitHub refuses](workflows.md#workflow-files-github-refuses)).
+- The stage that takes a workflow change off the branch can push back a commit a person took off
+  GitHub's branch, where the sandbox never fetched the branch while it had that commit (Fabro's
+  pushes leave no record in the sandbox), or where the commit got a new author date in the sandbox
+  (`git commit --amend --reset-author` or `--date`) or was folded into another one there: it is
+  known by its author and that date. If you rewrote the branch, compare
+  `git log origin/<branch>..HEAD` in the sandbox with the forced pushes in the pull request's
+  timeline before you choose [T]
+  ([Workflow files GitHub refuses](workflows.md#workflow-files-github-refuses)).
 - A round for approved reviewers (`steward_auto`) has not run in Fabro or against GitHub.
   `fidfab-pr-status` is tested against a stubbed `gh`, and the graph with `fabro validate`; that
   GitHub's API names an App's comments by a `Bot` with a login without `[bot]`, and gives a

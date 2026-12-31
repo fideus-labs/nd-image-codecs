@@ -9,8 +9,14 @@
  #   fabro run fideus-labs/fidfab:small --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -55,24 +55,25 @@
- steward_auto = ""
+@@ -63,27 +63,30 @@
+ # They are the repository's own commands, so they run only where the run was started with
+ # "true" (-I summary_evidence=true): without the run's tokens in their environment, each with
+ # a timeout. Left at "false" the summary says that they were declared and not run.
+-summary_evidence = "false"
++# nd-image-codecs: on, since the one producer it declares only draws what the benchmark stage
++# of this run measured (scripts/fabro/benchmark-evidence.py).
++summary_evidence = "true"
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -59,13 +65,13 @@
    // The Codex, Claude and CodeRabbit reviews, in that order, again while the findings of a
    // pass changed the code (five passes at most). The graph lies beside this one: it imports
    // components.
-@@ -37,7 +42,7 @@
+@@ -43,7 +48,7 @@
    start -> bootstrap -> preflight -> implement -> has_changes
    has_changes -> coverage [label="has-changes"]
    has_changes -> done     [label="no-changes"]
--  coverage -> simplify -> review_loop -> security -> personal -> ship -> steward
-+  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> steward
-   steward -> history -> done
+-  coverage -> simplify -> review_loop -> security -> personal -> ship -> summary -> steward
++  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> summary -> steward
+   steward -> history -> resummary -> done
    done -> exit
  }
 --- a/.fabro/workflows/medium/workflow.toml
@@ -79,8 +85,14 @@
  #   fabro run fideus-labs/fidfab:medium --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -55,24 +55,25 @@
- steward_auto = ""
+@@ -63,27 +63,30 @@
+ # They are the repository's own commands, so they run only where the run was started with
+ # "true" (-I summary_evidence=true): without the run's tokens in their environment, each with
+ # a timeout. Left at "false" the summary says that they were declared and not run.
+-summary_evidence = "false"
++# nd-image-codecs: on, since the one producer it declares only draws what the benchmark stage
++# of this run measured (scripts/fabro/benchmark-evidence.py).
++summary_evidence = "true"
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -117,7 +129,7 @@
  
 --- a/.fabro/workflows/medium/workflow.fabro
 +++ b/.fabro/workflows/medium/workflow.fabro
-@@ -21,6 +21,11 @@
+@@ -22,6 +22,11 @@
    has_changes [label="Branch has changes?", script="fidfab-diff --has-changes", output_schema="routing"]
    coverage   [import="components/coverage.fabro"]
    simplify   [import="components/simplify.fabro"]
@@ -129,13 +141,13 @@
    // The Codex, Claude and CodeRabbit reviews, in that order, again while the findings of a
    // pass changed the code (five passes at most). The graph lies beside this one: it imports
    // components.
-@@ -35,7 +40,7 @@
+@@ -42,7 +47,7 @@
    start -> bootstrap -> preflight -> plan -> implement -> has_changes
    has_changes -> coverage [label="has-changes"]
    has_changes -> done     [label="no-changes"]
--  coverage -> simplify -> review_loop -> security -> personal -> ship -> steward
-+  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> steward
-   steward -> history -> done
+-  coverage -> simplify -> review_loop -> security -> personal -> ship -> summary -> steward
++  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> summary -> steward
+   steward -> history -> resummary -> done
    done -> exit
  }
 --- a/.fabro/workflows/large/workflow.toml
@@ -149,8 +161,8 @@
  #   fabro run fideus-labs/fidfab:large --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -55,24 +55,25 @@
- steward_auto = ""
+@@ -66,24 +66,25 @@
+ summary_evidence = "false"
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -196,8 +208,14 @@
  #   fabro run fideus-labs/fidfab:verify --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -55,24 +55,25 @@
- steward_auto = ""
+@@ -63,27 +63,30 @@
+ # They are the repository's own commands, so they run only where the run was started with
+ # "true" (-I summary_evidence=true): without the run's tokens in their environment, each with
+ # a timeout. Left at "false" the summary says that they were declared and not run.
+-summary_evidence = "false"
++# nd-image-codecs: on, since the one producer it declares only draws what the benchmark stage
++# of this run measured (scripts/fabro/benchmark-evidence.py).
++summary_evidence = "true"
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -234,7 +252,7 @@
  
 --- a/.fabro/workflows/verify/workflow.fabro
 +++ b/.fabro/workflows/verify/workflow.fabro
-@@ -17,6 +17,11 @@
+@@ -18,6 +18,11 @@
    has_changes [label="Branch has changes?", script="fidfab-diff --has-changes", output_schema="routing"]
    coverage   [import="components/coverage.fabro"]
    simplify   [import="components/simplify.fabro"]
@@ -246,12 +264,12 @@
    // The Codex, Claude and CodeRabbit reviews, in that order, again while the findings of a
    // pass changed the code (five passes at most). The graph lies beside this one: it imports
    // components.
-@@ -31,7 +36,7 @@
+@@ -38,7 +43,7 @@
    start -> bootstrap -> preflight -> has_changes
    has_changes -> coverage [label="has-changes"]
    has_changes -> done     [label="no-changes"]
--  coverage -> simplify -> review_loop -> security -> personal -> ship -> steward
-+  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> steward
-   steward -> history -> done
+-  coverage -> simplify -> review_loop -> security -> personal -> ship -> summary -> steward
++  coverage -> simplify -> benchmark -> review_loop -> security -> personal -> ship -> summary -> steward
+   steward -> history -> resummary -> done
    done -> exit
  }

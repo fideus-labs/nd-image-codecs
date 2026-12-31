@@ -18,6 +18,7 @@ Helper scripts for CI and development.
 | Script | Purpose |
 | --- | --- |
 | `bench-ab.sh` | Benchmark the merge base with `main` and the checkout in alternating rounds on this machine and compare them: the `Bench` CI job and the benchmark stage of the Fabro workflows. See [docs/development/benchmarking.md](../docs/development/benchmarking.md) |
+| `fabro/benchmark-evidence.py` | Draw what `bench-ab.sh` measured in a Fabro run, for the change summary it publishes as a pull request artifact (declared in `.fidfab-evidence.toml`). See [docs/development/fidfab.md](../docs/development/fidfab.md) |
 | `fabro/sync.sh` | Regenerate `.fabro/workflows/` from the fidfab subtree plus this repository's benchmark stage (`fabro/benchmark.fabro`, `fabro/benchmark-address.md`) and `fabro/workflows.patch`; the `fabro-workflows` CI job fails on a difference. See [docs/development/fidfab.md](../docs/development/fidfab.md) |
 
 ## Release
@@ -54,10 +55,12 @@ stderr, and the heading and the status a run that broke has.
 that decides the pull request comment, taken from the real file: a job that
 ended without a report posts a notice that says so, and only a run of the pull
 request's current head posts at all, unless the run cannot read which commit
-that is. The `package-versions` CI job runs all five:
+that is. `tests/test_benchmark_evidence.py` holds the benchmark figures of
+`fabro/benchmark-evidence.py` to fidfab's own check of them, imported from the
+subtree. The `package-versions` CI job runs them all:
 
 ```bash
-uvx --with pytest --with pyyaml --from pytest pytest scripts/tests -q
+uvx --with pytest --with pyyaml --with matplotlib --from pytest pytest scripts/tests -q
 ```
 
 ## Fixtures and test data

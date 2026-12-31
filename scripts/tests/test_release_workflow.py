@@ -30,7 +30,7 @@ building here, because the file under test *is* the artifact.
 
 Run with:
 
-    uvx --with pytest --with pyyaml --from pytest pytest scripts/tests -q
+    uvx --with pytest --with pyyaml --with matplotlib --from pytest pytest scripts/tests -q
 
 Requires: pytest, PyYAML.
 """

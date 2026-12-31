@@ -114,7 +114,7 @@ the changelog.
   generated from it by `scripts/fabro/sync.sh`. Edit neither by hand: a change
   to fidfab goes upstream and comes back with `git subtree pull`; this
   repository's own additions live in `scripts/fabro/` (the benchmark stage, its
-  prompt, and `workflows.patch`). CI's `fabro-workflows` job fails when
+  prompt, the figures `.fidfab-evidence.toml` declares, and `workflows.patch`). CI's `fabro-workflows` job fails when
   `.fabro/` is not what the sync generates.
 - `fabro validate`, `fabro graph` and `fabro preflight` are not read-only: on a
   branch whose head `origin` does not have, each pushes that branch to `origin`

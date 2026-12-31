@@ -38,7 +38,11 @@
 # .fidfab/reviews/benchmark.md and the rest to .fidfab/reviews/benchmark.log, which the
 # report names, and the last line of output is the label the workflow graph routes on.
 # The exit status is then always 0: a regression is an outcome the graph expects, and a
-# failed node would end the run.
+# failed node would end the run. What the figures of the pull request's change summary are
+# drawn from goes to .fidfab/reviews/benchmark.json.
+#
+# BENCH_AB_RESULTS=<file> writes that JSON in any run (save_results below;
+# scripts/fabro/benchmark-evidence.py draws it). A run that broke leaves no such file.
 #
 # shortcut: the report shows one round per row because `ndic-bench compare` takes one
 # record per benchmark; teach it rounds (the median change to show, every round to gate)
@@ -91,8 +95,9 @@ if $fabro; then
   status=0
   # The report names its log (run_log), which is this file here.
   log=.fidfab/reviews/benchmark.log
+  results=.fidfab/reviews/benchmark.json
   # Run as a process of its own: called in a condition, a function would lose `set -e`.
-  BENCH_AB_LOG="$log" "$0" "${args[@]}" > .fidfab/reviews/benchmark.md 2> >(tee "$log" >&2) ||
+  BENCH_AB_LOG="$log" BENCH_AB_RESULTS="$results" "$0" "${args[@]}" > .fidfab/reviews/benchmark.md 2> >(tee "$log" >&2) ||
     status=$?
   case "$status" in
     0) label=ok ;;
@@ -145,6 +150,8 @@ broke() {
 # Until the run has something to clean up, the notice alone; the trap below replaces this
 # one. Not for --changed, whose status is an answer and whose stdout is no report.
 $only_changed || trap 'broke; exit "$exited"' EXIT
+# What an earlier run measured is not this one's.
+$only_changed || rm -f "${BENCH_AB_RESULTS:-}"
 
 base="$(git merge-base "${base_rev:-origin/main}" HEAD)" || {
   echo "bench-ab: no merge base of ${base_rev:-origin/main} and HEAD (is the base fetched?)" >&2
@@ -158,7 +165,41 @@ changed() {
 if $only_changed; then
   if changed; then exit 0; else exit 1; fi
 fi
+
+# save_results [<ndic-bench>]: to BENCH_AB_RESULTS, where it is set, the two commits, PATHS and
+# the rows of `ndic-bench compare`, each with its change in median time in every round
+# (`changes`). Without an argument: no rows, since nothing was compared. The report does not
+# depend on it, so a failure is only said.
+save_results() {
+  [[ -n "${BENCH_AB_RESULTS:-}" ]] || return 0
+  { [[ -z "${1:-}" ]] ||
+      "$1" compare "$tmp/picked/base" "$tmp/picked/head" --gate both --format json > "$tmp/rows.json" 2>/dev/null; } &&
+    python3 - "$BENCH_AB_RESULTS" "$base" "$(git rev-parse HEAD)" "${1:+$tmp}" "${PATHS[@]}" <<'RESULTS' ||
+import json, pathlib, sys
+
+out, base, head, tmp, *paths = sys.argv[1:]
+rows, rounds, changes = [], [], {}
+if tmp:
+    rows = json.loads(pathlib.Path(tmp, "rows.json").read_text())
+    rounds = sorted(pathlib.Path(tmp, "rounds").iterdir())
+for rnd in rounds:
+    for record in (rnd / "head").glob("*/*.json"):
+        other = rnd / "base" / record.relative_to(rnd / "head")
+        if other.exists():
+            new, old = json.loads(record.read_text()), json.loads(other.read_text())
+            if old["median_ns"]:
+                change = new["median_ns"] / old["median_ns"] - 1
+                changes.setdefault((new["config"], new["name"]), []).append(change)
+for row in rows:
+    row["changes"] = changes.get((row["config"], row["name"]), [])
+result = {"base": base, "head": head, "paths": paths, "rounds": len(rounds), "rows": rows}
+pathlib.Path(out).write_text(json.dumps(result))
+RESULTS
+    echo "bench-ab: could not write $BENCH_AB_RESULTS" >&2
+}
+
 if ! $force && ! changed; then
+  save_results
   echo "No benchmarked path differs from \`${base:0:12}\`, so there is nothing to compare."
   exit 0
 fi
@@ -291,5 +332,6 @@ report() {
   return "$status"
 }
 
+save_results "$head_target/release/ndic-bench"
 # Its status is the script's: under `set -e` any but 0 ends the run with it.
 report "$head_target/release/ndic-bench" "$tmp/picked/base" "$tmp/picked/head"

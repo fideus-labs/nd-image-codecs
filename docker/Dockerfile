@@ -40,14 +40,15 @@ RUN fidfab-warm-cache "${FIDFAB_REPO}"
 #   (the base side builds into a target dir of its own and takes these from sccache);
 # - the Python package with its test dependencies (pyproject.toml's `test` extra: the one
 #   list of them), built by maturin, which also compiles the extension; fsspec's HTTP
-#   backend opens the Tier 3 benchmark volumes;
+#   backend opens the Tier 3 benchmark volumes; matplotlib draws the benchmark figures of the
+#   change summary (scripts/fabro/benchmark-evidence.py);
 # - the npm packages of the documentation site and the TypeScript binding, so that
 #   `npm ci` in a run reads them from npm's cache.
 # sccache writes its entries asynchronously: stopping the server puts them on disk before
 # the layer is committed.
 RUN cd "${FIDFAB_REPO}" \
     && cargo build --release -p ndic-bench-cli \
-    && uv pip install "./bindings/python/nd-image-codecs[test]" maturin "fsspec[http]" \
+    && uv pip install "./bindings/python/nd-image-codecs[test]" maturin "fsspec[http]" matplotlib \
     && npm --prefix docs ci \
     && npm --prefix bindings/typescript ci \
     && sccache --stop-server
