@@ -1,0 +1,19 @@
+# .fidfab-evidence.toml — what a Fabro run adds to the change summary it publishes as a pull
+# request artifact (fidfab/docs/pr-summary.md, "Evidence producers"): figures of the
+# benchmarks its benchmark stage ran on the merge base with main and on the branch, in turn.
+version = 1
+
+[[producer]]
+id = "benchmark-ab"
+title = "Benchmarks of the merge base with main and of this branch, in alternating rounds"
+kind = "benchmark"
+# It draws and does not measure: five rounds of both sides take longer than a producer may, and
+# need the repository's history, which a producer's checkout is without. So `compare` stays
+# false: the two sides are in the file it reads.
+command = ["python3", "scripts/fabro/benchmark-evidence.py"]
+requires = ["git"]
+
+[producer.parameters]
+# Where the benchmark stage leaves its results (scripts/bench-ab.sh --fabro) in a run's sandbox.
+# BENCH_AB_RESULTS in the environment names another file, for a run by hand.
+results = "/workspace/.fidfab/reviews/benchmark.json"

@@ -9,8 +9,14 @@
  #   fabro run fideus-labs/fidfab:small --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -66,24 +66,25 @@
- summary_evidence = "false"
+@@ -63,27 +63,30 @@
+ # They are the repository's own commands, so they run only where the run was started with
+ # "true" (-I summary_evidence=true): without the run's tokens in their environment, each with
+ # a timeout. Left at "false" the summary says that they were declared and not run.
+-summary_evidence = "false"
++# nd-image-codecs: on, since the one producer it declares only draws what the benchmark stage
++# of this run measured (scripts/fabro/benchmark-evidence.py).
++summary_evidence = "true"
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -79,8 +85,14 @@
  #   fabro run fideus-labs/fidfab:medium --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -66,24 +66,25 @@
- summary_evidence = "false"
+@@ -63,27 +63,30 @@
+ # They are the repository's own commands, so they run only where the run was started with
+ # "true" (-I summary_evidence=true): without the run's tokens in their environment, each with
+ # a timeout. Left at "false" the summary says that they were declared and not run.
+-summary_evidence = "false"
++# nd-image-codecs: on, since the one producer it declares only draws what the benchmark stage
++# of this run measured (scripts/fabro/benchmark-evidence.py).
++summary_evidence = "true"
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).
@@ -196,8 +208,14 @@
  #   fabro run fideus-labs/fidfab:verify --environment fidfab --goal-file task.md --target OWNER/REPO@branch
  _version = 1
  
-@@ -66,24 +66,25 @@
- summary_evidence = "false"
+@@ -63,27 +63,30 @@
+ # They are the repository's own commands, so they run only where the run was started with
+ # "true" (-I summary_evidence=true): without the run's tokens in their environment, each with
+ # a timeout. Left at "false" the summary says that they were declared and not run.
+-summary_evidence = "false"
++# nd-image-codecs: on, since the one producer it declares only draws what the benchmark stage
++# of this run measured (scripts/fabro/benchmark-evidence.py).
++summary_evidence = "true"
  
  # ---------------------------------------------------------------------------
 -# Sandbox: the locally built fidfab image (see docs/setup.md step 4).

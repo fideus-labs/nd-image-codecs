@@ -112,6 +112,33 @@ The report is `.fidfab/reviews/benchmark.md` and the record of what was done abo
 `.fidfab/reviews/benchmark-response.md`; the pull request stage posts the latter with the
 other review records. `large` writes only Markdown and has no such stage.
 
+### The figures on the pull request
+
+A run publishes a change summary as a
+[pull request artifact](https://github.com/fideus-labs/nd-image-codecs/blob/main/fidfab/docs/pr-summary.md),
+`change-summary`, in the pull request's **Artifacts** tab (each reader enables **Pull Request
+Artifacts** under GitHub's **Feature preview** once). Here it includes what the benchmark
+stage measured:
+
+- **Every benchmark's change in median time**, a dot each, by workload family, with the time
+  gate's threshold drawn in and what regressed marked.
+- **Every round of the ten fastest and the ten slowest changes**, which shows whether a change
+  held in all five rounds or came from one.
+- The number compared and regressed, and the spread of the changes in time and compressed size.
+
+[`.fidfab-evidence.toml`](https://github.com/fideus-labs/nd-image-codecs/blob/main/.fidfab-evidence.toml)
+declares them and
+[`scripts/fabro/benchmark-evidence.py`](https://github.com/fideus-labs/nd-image-codecs/blob/main/scripts/fabro/benchmark-evidence.py)
+draws them from `.fidfab/reviews/benchmark.json`, which the benchmark stage leaves. They
+measure nothing again, so where a later stage changed benchmarked code, the summary says that
+the figures are of the code before it. A pull request without a benchmarked change has
+zeros and no figure; benchmarks that broke are a failed row.
+
+fidfab runs what a repository declares there only when a run approves it
+(`-I summary_evidence=true`). `small`, `medium` and `verify` approve it by default here, since
+they run the branch's own `scripts/bench-ab.sh` and tests anyway; `-I summary_evidence=false`
+turns the figures off.
+
 ## What a run cannot change
 
 A run pushes with a token that may not change files under `.github/workflows/`: GitHub
@@ -141,8 +168,8 @@ CI's checkout of a pull request is detached and holds no credentials.
 [`scripts/fabro/sync.sh`](https://github.com/fideus-labs/nd-image-codecs/blob/main/scripts/fabro/sync.sh)
 copies fidfab's four workflows, lets fidfab's own script vendor the components they
 import, puts the benchmark stage beside each graph, and applies
-`scripts/fabro/workflows.patch` (the environment in each `workflow.toml`, the stage in
-three graphs).
+`scripts/fabro/workflows.patch` (the environment in each `workflow.toml`, the stage and the
+approval of its figures in three workflows).
 
 ```bash
 git subtree pull --prefix fidfab https://github.com/fideus-labs/fidfab.git main --squash

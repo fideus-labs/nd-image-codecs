@@ -63,7 +63,9 @@ pr_summary = "true"
 # They are the repository's own commands, so they run only where the run was started with
 # "true" (-I summary_evidence=true): without the run's tokens in their environment, each with
 # a timeout. Left at "false" the summary says that they were declared and not run.
-summary_evidence = "false"
+# nd-image-codecs: on, since the one producer it declares only draws what the benchmark stage
+# of this run measured (scripts/fabro/benchmark-evidence.py).
+summary_evidence = "true"
 
 # ---------------------------------------------------------------------------
 # Sandbox: fidfab:nd-image-codecs, this repository's image on top of the fidfab
